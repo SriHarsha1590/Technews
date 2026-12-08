@@ -1,5 +1,5 @@
 {
-  "name": "@technews/api",
+  "name": "@technews/backend",
   "version": "0.1.0",
   "private": true,
   "description": "HTTP API: serves ranked feeds and story details to the web app",

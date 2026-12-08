@@ -1,5 +1,5 @@
 {
-  "name": "@technews/worker",
+  "name": "@technews/temporal-worker",
   "version": "0.1.0",
   "private": true,
   "description": "Temporal worker: ingest feeds, group and summarize stories, build ranked feeds",

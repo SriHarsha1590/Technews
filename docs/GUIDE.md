@@ -52,7 +52,7 @@ technews/
 │   ├── types.ts            Source, Article, Story; categories; trust tiers
 │   ├── summary.ts          zod schema that enforces the 80-150 word rule
 │   └── feed.ts             ranking formula and Redis key names
-└── apps/worker/src/
+└── apps/temporal-worker/src/
     ├── config.ts           every setting in one place
     ├── sources.ts          the curated list of 12 feeds, each with a trust tier
     ├── url.ts              cleans URLs and turns them into stable ids
@@ -276,6 +276,6 @@ output, how long it took, and any retries. This is where you look first when som
 
 ## What's next: Milestone 3
 
-The API (`apps/api`) reads these Redis snapshots and MongoDB stories to serve `GET /feed`, and the web app
-(`apps/web`) shows them as the card from the sketch: headline linking to the trusted source, summary, and the
+The API (`apps/backend`) reads these Redis snapshots and MongoDB stories to serve `GET /feed`, and the web app
+(`apps/frontend`) shows them as the card from the sketch: headline linking to the trusted source, summary, and the
 Try it / Video / Chat buttons.

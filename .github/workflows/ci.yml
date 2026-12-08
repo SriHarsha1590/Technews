@@ -21,9 +21,9 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
-      - run: npm run test:integration -w @technews/api
-      - run: npm run test:integration -w @technews/worker
-      - run: npm run build -w @technews/web
+      - run: npm run test:integration -w @technews/backend
+      - run: npm run test:integration -w @technews/temporal-worker
+      - run: npm run build -w @technews/frontend
       - name: Lint TypeScript
         run: npm run lint
       - name: Check formatting

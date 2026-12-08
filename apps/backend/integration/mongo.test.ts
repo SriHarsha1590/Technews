@@ -6,7 +6,7 @@ import { CONTENT_RETENTION_INDEXES, type StoryCard } from '@technews/shared';
 import { ensureContentRetentionIndexes } from '../src/stores';
 import { ensureUserIndexes, mongoUserStore, USER_LIMITS } from '../src/users';
 
-// Run explicitly with `npm run test:integration -w @technews/api` against a real mongod.
+// Run explicitly with `npm run test:integration -w @technews/backend` against a real mongod.
 const client = new MongoClient(process.env.MONGO_TEST_URL ?? 'mongodb://127.0.0.1:27017', {
   serverSelectionTimeoutMS: 5_000,
 });

@@ -9,7 +9,7 @@ original sketch. This guide assumes Guides 1 and 2 are done and the API is runni
 ## Step 1: Understand the files
 
 ```
-apps/web/
+apps/frontend/
 ├── index.html               page shell, favicon, mobile viewport settings
 ├── vite.config.ts           dev server on port 5173 (must match WEB_ORIGINS in .env)
 ├── playwright.config.ts     end-to-end tests on a phone and a desktop screen
@@ -105,7 +105,7 @@ npx playwright install chromium
 Then:
 
 ```bash
-npm run e2e -w @technews/web
+npm run e2e -w @technews/frontend
 ```
 
 They mock the API inside the browser, so they don't need the worker, API or databases. 16 tests should pass:
@@ -122,8 +122,8 @@ They mock the API inside the browser, so they don't need the worker, API or data
 | Empty category | Says when stories will appear |
 | Server error | Shows the message and recovers with Try again |
 
-To watch the tests run in a visible browser: `npx playwright test --headed` (from `apps/web`).
-If a test fails, open the report with `npx playwright show-report` (from `apps/web`).
+To watch the tests run in a visible browser: `npx playwright test --headed` (from `apps/frontend`).
+If a test fails, open the report with `npx playwright show-report` (from `apps/frontend`).
 
 ---
 

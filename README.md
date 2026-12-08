@@ -47,16 +47,37 @@ already active, the dashboard follows its status and does not start another one.
 | `npm test` / `npm run typecheck` | Tests / type checks in every workspace
 | `npm run lint` / `npm run format:check` / `npm run coverage` | Static checks and coverage gate |
 
-## Layout
+## Repository map
 
+| Directory | Responsibility | Start here |
+| --- | --- | --- |
+| [`apps/frontend`](apps/frontend/README.md) | React/Vite reader app and browser tests | `src/App.tsx` |
+| [`apps/backend`](apps/backend/README.md) | Express HTTP API, authentication, reader data, and on-demand AI | `src/server.ts` |
+| [`apps/temporal-worker`](apps/temporal-worker/README.md) | Scheduled news ingestion, summarization, ranking, link checks, and digests | `src/worker.ts` |
+| [`packages/shared`](packages/shared/README.md) | Types, schemas, and rules used across the three apps | `src/index.ts` |
+| [`deploy`](deploy/README.md) | Reverse proxy, database initialization, backups, and monitoring configuration | `Caddyfile` |
+| [`docs`](docs/GUIDE.md) | Setup, feature, and deployment guides | `GUIDE.md` |
+
+The request path is **browser → Caddy (production) → Express API → MongoDB/Redis**. The Temporal worker runs independently, fetches curated RSS feeds, calls Gemini, stores stories in MongoDB, and publishes ranked feed snapshots in Redis. The API also calls Gemini for Ask, Watch, and Try it guides. Firebase provides reader authentication; Web Push sends digests. There is no separate AI-agent process in this repository.
+
+```mermaid
+flowchart LR
+  Browser[Browser] --> Proxy[Caddy HTTPS]
+  Proxy --> Web[Nginx static frontend]
+  Web --> Browser
+  Proxy --> API[Express backend]
+  API --> Mongo[(MongoDB)]
+  API --> Redis[(Redis)]
+  API --> Gemini[Gemini]
+  API --> Temporal[Temporal]
+  Temporal --> Worker[Temporal worker]
+  Worker --> Feeds[RSS sources]
+  Worker --> Gemini
+  Worker --> Mongo
+  Worker --> Redis
 ```
-packages/shared   types, zod schemas, ranking formula (used by every app)
-apps/worker       Temporal workflows: ingest -> group -> summarize -> rank
-apps/api          Express API
-apps/web          React PWA
-deploy/           Caddy and Nginx configs
-docs/             step-by-step guides
-```
+
+Local infrastructure is defined in [`docker-compose.yml`](docker-compose.yml). The production stack is defined in [`docker-compose.prod.yml`](docker-compose.prod.yml) and built by [`Dockerfile`](Dockerfile). Environment variable templates are [`.env.example`](.env.example) and [`.env.production.example`](.env.production.example).
 
 ## Docs
 
@@ -65,6 +86,7 @@ docs/             step-by-step guides
 - [04-try-it.md](docs/04-try-it.md): how Try it links are verified
 - [05-accounts.md](docs/05-accounts.md): sign-in (Firebase) and push notifications
 - [06-deploy.md](docs/06-deploy.md): deploy to AWS EC2 or another Linux server with HTTPS
+- [ec2-launch-runbook.md](docs/ec2-launch-runbook.md): detailed EC2 setup, verification, backup and rollback steps
 
 ## Status
 

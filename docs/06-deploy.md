@@ -2,6 +2,8 @@
 
 This deployment puts Caddy, the web app, API, worker, MongoDB, and Redis on one Linux server. Only ports 80 and 443 are published. Production orchestration uses a managed Temporal namespace.
 
+For the complete AWS procedure, follow the [EC2 launch runbook](ec2-launch-runbook.md). On a trusted laptop, `bash deploy/collect-production-env.sh` can collect the required service values into the ignored `.env.production` file before a secure transfer to EC2.
+
 ## AWS EC2 layout
 
 For the first invited beta, run this Compose stack on one EC2 instance. Choose the AWS Region and instance size after setting a monthly budget and measuring a staging build and load; this repository has no traffic measurements that justify a fixed size. Use an Ubuntu LTS image supported by Docker Engine, a persistent EBS volume for Docker's named volumes, and off-host MongoDB backups in S3. If Docker data stays on the root EBS volume, terminating the instance may also delete that volume depending on its **Delete on termination** setting. Do not treat an EBS volume or snapshot as a substitute for the MongoDB restore drill below.

@@ -4,6 +4,7 @@ import { defineConfig, devices } from '@playwright/test';
 export default defineConfig({
   testDir: 'e2e',
   fullyParallel: true,
+  workers: 1, // browser tests share local resources; parallel Chromium runs timed out on this setup
   retries: process.env.CI ? 2 : 0,
   use: {
     baseURL: 'http://localhost:5199',

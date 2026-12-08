@@ -25,7 +25,7 @@ people already have installed.
 ## Step 2: Understand the files
 
 ```
-apps/api/src/
+apps/backend/src/
 ├── config.ts     port, connection URLs, allowed web origins, cache times
 ├── cursor.ts     encodes "which snapshot + where you stopped" into an opaque string
 ├── stores.ts     FeedStore (Redis) and StoryStore (MongoDB) behind small interfaces
@@ -181,5 +181,5 @@ curl "http://localhost:4000/api/v1/feed?category=sports"
 
 ## What's next
 
-Guide 3 builds the web app (`apps/web`): the card from your sketch, infinite scroll over `/feed`, category tabs,
+Guide 3 builds the web app (`apps/frontend`): the card from your sketch, infinite scroll over `/feed`, category tabs,
 and the headline opening the trusted source.

@@ -18,7 +18,7 @@ Everything is optional. Until sign-in is set up, the app hides every account fea
 
 ## Step 1: Understand what was added
 
-**Web app (`apps/web`)**
+**Web app (`apps/frontend`)**
 
 | File | What it does |
 |---|---|
@@ -29,7 +29,7 @@ Everything is optional. Until sign-in is set up, the app hides every account fea
 | `src/components/Feed.tsx` | Now shows any list of cards: a category, For you or Saved |
 | `src/push.ts`, `public/sw.js` | Turn notifications on/off; the service worker shows them and opens the app when tapped |
 
-**API (`apps/api`)**
+**API (`apps/backend`)**
 
 | Endpoint | What it does |
 |---|---|
@@ -53,7 +53,7 @@ against Google's published keys, plus its project, issuer and expiry (`src/auth.
 No Firebase service account or secret file is needed on the server. `/me` responses are `private, no-store`,
 so Cloudflare never caches one reader's data for another.
 
-**Worker (`apps/worker`)**: `digestWorkflow` runs every hour. For each reader with the digest on, it checks
+**Worker (`apps/temporal-worker`)**: `digestWorkflow` runs every hour. For each reader with the digest on, it checks
 whether it's their chosen hour in **their own time zone** (with a 3-hour catch-up window if the worker was down),
 picks the top 3 stories from the last 24 hours in their stack, and sends one notification to each of their
 devices. A reader never gets two in one day, and readers with nothing new get nothing.
@@ -108,7 +108,7 @@ Restart everything after editing `.env` (worker, API and web app all read it at 
 ```bash
 npm run typecheck
 npm test
-npm run e2e -w @technews/web
+npm run e2e -w @technews/frontend
 ```
 
 Expected:

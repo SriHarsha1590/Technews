@@ -142,7 +142,7 @@ Hugging Face). Its **Try it** button should be enabled. Tap it and open each opt
 **End-to-end tests** (now 9 scenarios on 2 screens = 18):
 
 ```bash
-npm run e2e -w @technews/web
+npm run e2e -w @technews/frontend
 ```
 
 The new scenario checks that Try it opens the sheet, lists the playground first, links safely in a new tab,

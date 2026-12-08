@@ -139,11 +139,33 @@ export interface RefreshSummary {
 
 const CATCH_UP_IMAGES = 20;
 const CATCH_UP_TRY_LINKS = 15;
+const PARALLEL_BATCHES = 2;
+
+/** One independent summary batch. Children let the next batch start while this one finds images and links. */
+export async function refreshBatchWorkflow(groups: activities.ArticleLite[][]): Promise<{
+  newStories: number;
+  withLinks: number;
+  capped: boolean;
+  unavailable: boolean;
+}> {
+  const inputs = await buildContexts(groups);
+  const result = await summarizeGroups(inputs);
+  if (result.capped) return { newStories: 0, withLinks: 0, capped: true, unavailable: false };
+
+  const saved = await saveStories(inputs, result);
+  if (!saved.length) return { newStories: 0, withLinks: 0, capped: false, unavailable: false };
+  await findStoryImages(saved.length, saved);
+  await rebuildFeeds(); // publish this batch before its link search finishes
+
+  const links = await findTryLinks(await loadStoriesNeedingTryLinks(saved.length, saved));
+  if (links.withLinks) await rebuildFeeds();
+  return { newStories: saved.length, withLinks: links.withLinks, capped: links.capped, unavailable: links.unavailable };
+}
 
 /**
  * The whole pipeline. The 'pipeline' schedule runs it every 5 minutes, and the UI's Refresh button runs it on demand.
- * Scrapes every feed (one quick request each), then works through the new stories 10 at a time:
- * summarize -> images -> publish the cards -> find their Try it links -> next 10.
+ * Scrapes every feed (one quick request each), then runs two independent 10-story batches at a time:
+ * summarize -> images -> publish the cards -> find their Try it links.
  * So the first cards (with their Try it links) are ready after one batch, not after all of them.
  * Then it catches up on older stories still missing an image or Try it links, and re-ranks every feed.
  */
@@ -158,29 +180,19 @@ async function runRefreshWorkflow(): Promise<RefreshSummary> {
   const batches: RefreshSummary['batches'] = [];
   let capped = false;
   let unavailable = false;
-  for (let i = 0; i < groups.length; i += BATCH_SIZE) {
-    const inputs = await buildContexts(groups.slice(i, i + BATCH_SIZE));
-    const result = await summarizeGroups(inputs);
-    if (result.capped) {
-      capped = true; // daily AI budget used up; the rest wait for the schedules
-      break;
+  for (let i = 0; i < groups.length; i += BATCH_SIZE * PARALLEL_BATCHES) {
+    const wave = Array.from({ length: PARALLEL_BATCHES }, (_, n) => groups.slice(i + n * BATCH_SIZE, i + (n + 1) * BATCH_SIZE))
+      .filter((batch) => batch.length > 0);
+    const results = await Promise.all(wave.map((batch, n) => executeChild(refreshBatchWorkflow, {
+      workflowId: `${workflowInfo().workflowId}-batch-${i / BATCH_SIZE + n}-${workflowInfo().runId}`,
+      args: [batch],
+    })));
+    for (const result of results) {
+      if (result.newStories) batches.push({ newStories: result.newStories, withLinks: result.withLinks });
+      if (result.capped) capped = true;
+      if (result.unavailable) unavailable = true;
     }
-    const saved = await saveStories(inputs, result);
-    if (!saved.length) continue;
-    await findStoryImages(saved.length, saved);
-    await rebuildFeeds(); // this batch's cards appear now
-
-    const links = await findTryLinks(await loadStoriesNeedingTryLinks(saved.length, saved));
-    batches.push({ newStories: saved.length, withLinks: links.withLinks });
-    if (links.withLinks) await rebuildFeeds(); // new snapshot: the web app reloads and shows the Try it buttons
-    if (links.capped) {
-      capped = true;
-      break;
-    }
-    if (links.unavailable) {
-      unavailable = true;
-      break;
-    }
+    if (capped || unavailable) break; // batches already started in this wave finish first
   }
 
   // Leftovers: stories from earlier runs that hit the AI cap, or whose image/link search didn't finish.

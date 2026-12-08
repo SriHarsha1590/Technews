@@ -9,18 +9,18 @@
   "scripts": {
     "test": "npm test --workspaces --if-present",
     "typecheck": "npm run typecheck --workspaces --if-present",
-    "worker": "npm run worker -w @technews/worker",
-    "ingest": "npm run run-once -w @technews/worker -- ingest",
-    "summarize": "npm run run-once -w @technews/worker -- summarize",
-    "schedules": "npm run schedules -w @technews/worker",
-    "api": "npm run dev -w @technews/api",
-    "web": "npm run dev -w @technews/web",
-    "try-links": "npm run run-once -w @technews/worker -- try-links",
-    "refresh": "npm run run-once -w @technews/worker -- refresh",
-    "digest": "npm run run-once -w @technews/worker -- digest",
-    "lint": "biome lint apps/api/src apps/worker/src apps/web/src packages/shared/src deploy/mongo-init.js",
-    "format:check": "biome format package.json biome.json apps/api/tsconfig.build.json apps/worker/tsconfig.build.json packages/shared/tsconfig.build.json apps/api/src/telemetry.ts apps/worker/src/ops-log.ts apps/web/src/externalUrl.ts packages/shared/src/safe-fetch.ts packages/shared/src/retention.ts",
-    "coverage": "node --experimental-test-coverage --test-coverage-lines=65 --test-coverage-branches=80 --test-coverage-functions=55 --import tsx --test apps/api/src/*.test.ts apps/worker/src/*.test.ts apps/web/src/*.test.ts packages/shared/src/*.test.ts"
+    "worker": "npm run worker -w @technews/temporal-worker",
+    "ingest": "npm run run-once -w @technews/temporal-worker -- ingest",
+    "summarize": "npm run run-once -w @technews/temporal-worker -- summarize",
+    "schedules": "npm run schedules -w @technews/temporal-worker",
+    "api": "npm run dev -w @technews/backend",
+    "web": "npm run dev -w @technews/frontend",
+    "try-links": "npm run run-once -w @technews/temporal-worker -- try-links",
+    "refresh": "npm run run-once -w @technews/temporal-worker -- refresh",
+    "digest": "npm run run-once -w @technews/temporal-worker -- digest",
+    "lint": "biome lint apps/backend/src apps/temporal-worker/src apps/frontend/src packages/shared/src deploy/mongo-init.js",
+    "format:check": "biome format package.json biome.json apps/backend/tsconfig.build.json apps/temporal-worker/tsconfig.build.json packages/shared/tsconfig.build.json apps/backend/src/telemetry.ts apps/temporal-worker/src/ops-log.ts apps/frontend/src/externalUrl.ts packages/shared/src/safe-fetch.ts packages/shared/src/retention.ts",
+    "coverage": "node --experimental-test-coverage --test-coverage-lines=65 --test-coverage-branches=80 --test-coverage-functions=55 --import tsx --test apps/backend/src/*.test.ts apps/temporal-worker/src/*.test.ts apps/frontend/src/*.test.ts packages/shared/src/*.test.ts"
   },
   "engines": {
     "node": ">=24.12.0"
