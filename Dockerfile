@@ -42,6 +42,7 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=90s CMD node -e "const fs
 CMD ["node", "apps/temporal-worker/dist/worker.js"]
 
 FROM build AS web-build
+ARG TECHNEWS_RELEASE_SHA
 ARG VITE_API_URL
 ARG VITE_FIREBASE_API_KEY
 ARG VITE_FIREBASE_AUTH_DOMAIN

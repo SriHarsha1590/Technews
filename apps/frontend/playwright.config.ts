@@ -3,6 +3,7 @@ import { defineConfig, devices } from '@playwright/test';
 // The API is mocked inside each test, so e2e runs need only this app, no databases or worker.
 export default defineConfig({
   testDir: 'e2e',
+  testIgnore: ['**/smoke/**', '**/provider/**'],
   fullyParallel: true,
   workers: 1, // browser tests share local resources; parallel Chromium runs timed out on this setup
   retries: process.env.CI ? 2 : 0,

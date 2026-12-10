@@ -1,4 +1,6 @@
 /** Process-local API telemetry. Scrape each instance; logs carry the same events to the configured sink. */
+import type { AiFailureReason } from "./ai";
+
 export function apiTelemetry() {
   const requests = new Map<string, number>();
   const errors = new Map<number, number>();
@@ -21,7 +23,7 @@ export function apiTelemetry() {
       limits.set(scope, (limits.get(scope) ?? 0) + 1);
       emit("rate_limited", { scope });
     },
-    aiFailure(reason: "cap" | "budget_store" | "provider") {
+    aiFailure(reason: AiFailureReason) {
       aiUnavailable++;
       if (reason === "cap") aiCapHits++;
       emit("public_ai_unavailable", { reason });

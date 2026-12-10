@@ -6,7 +6,7 @@ Each card has a headline linking to the most trusted source, an 80-150 word summ
 
 - **Try it**: verified official links and AI-written steps (steps are never links).
 - **Watch**: a 30-60 second explainer using the article image and the browser's own free voice.
-- **Ask**: a chatbot that answers news questions only from the stories on screen, and explains tech words in plain language.
+- **Ask**: a chatbot that answers news questions from the stories on screen and other recent stories it finds, and explains tech words in plain language.
 
 Readers can sign in to save stories, see their reading history, and get a push digest.
 
@@ -87,6 +87,7 @@ Local infrastructure is defined in [`docker-compose.yml`](docker-compose.yml). T
 - [05-accounts.md](docs/05-accounts.md): sign-in (Firebase) and push notifications
 - [06-deploy.md](docs/06-deploy.md): deploy to AWS EC2 or another Linux server with HTTPS
 - [ec2-launch-runbook.md](docs/ec2-launch-runbook.md): detailed EC2 setup, verification, backup and rollback steps
+- [scenario-testing.md](docs/scenario-testing.md): repeatable browser scenarios, deployment smoke checks, and staging AI checks
 
 ## Status
 

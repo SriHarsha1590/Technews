@@ -30,6 +30,7 @@ services:
       context: .
       target: web
       args:
+        TECHNEWS_RELEASE_SHA: ${RELEASE_SHA:?set the full tested commit SHA}
         VITE_API_URL: https://${DOMAIN}/api/v1
         VITE_FIREBASE_API_KEY: ${VITE_FIREBASE_API_KEY}
         VITE_FIREBASE_AUTH_DOMAIN: ${VITE_FIREBASE_AUTH_DOMAIN}

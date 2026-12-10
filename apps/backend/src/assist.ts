@@ -1,6 +1,6 @@
 // Watch, Try it steps and Ask. The AI only ever sees our own stories (and, for Watch and Try it, the story's
-// source page); its output is checked in code before anyone sees it, and Watch/Try it results are saved
-// so each story costs at most one AI call per feature.
+// source page); its output is checked in code before anyone sees it. Valid generated Watch/Try it
+// results are saved, while a Watch summary fallback can be retried on a later view.
 import {
   AskAnswer,
   ExplainerScript,
@@ -41,12 +41,13 @@ function singleFlight<T>(store: AssistStore, key: string, work: () => Promise<T>
   return promise;
 }
 
-async function generate<T>(ai: Ai, prompt: string, schema: z.ZodType<T>, prepare: (raw: unknown) => unknown = (r) => r): Promise<T> {
+async function generate<T>(ai: Ai, prompt: string, schema: z.ZodType<T>, feature: 'watch' | 'try-guide' | 'ask', prepare: (raw: unknown) => unknown = (r) => r): Promise<T> {
   for (let i = 0; i < ATTEMPTS; i++) {
     const parsed = schema.safeParse(prepare(await ai.json(prompt, schema)));
     if (parsed.success) return parsed.data;
+    console.warn(JSON.stringify({ event: 'public_ai_validation_failed', feature, attempt: i + 1, issues: parsed.error.issues.map((issue) => ({ field: issue.path.join('.'), code: issue.code })) }));
   }
-  throw new AiUnavailable("The AI's answer didn't pass our checks. Try again.");
+  throw new AiUnavailable("The AI's answer didn't pass our checks. Try again.", 'validation');
 }
 
 const storyBlock = (s: AiStory, articleText: string) =>
@@ -55,6 +56,23 @@ const storyBlock = (s: AiStory, articleText: string) =>
 // ---------- Watch ----------
 
 const seconds = (scenes: { narration: string }[]) => Math.round(wordCount(scenes.map((s) => s.narration).join(' ')) / WORDS_PER_SECOND);
+
+/** A published summary is already attributed and bounded; use it when script generation fails. */
+function summaryExplainer(summary: string): ExplainerView['scenes'] | null {
+  const words = summary.trim().split(/\s+/);
+  if (words.length < EXPLAINER_MIN_WORDS) return null;
+  const usable = words.slice(0, EXPLAINER_MAX_WORDS);
+  const captions = ['What happened', 'The details', 'Why it matters', 'More context', 'The bigger picture', 'What to watch'];
+  for (let count = 3; count <= 6; count++) {
+    const scenes = Array.from({ length: count }, (_, i) => ({
+      caption: captions[i],
+      narration: usable.slice(Math.floor(i * usable.length / count), Math.floor((i + 1) * usable.length / count)).join(' '),
+    }));
+    const parsed = ExplainerScript.safeParse({ scenes });
+    if (parsed.success) return parsed.data.scenes;
+  }
+  return null;
+}
 
 function explainerPrompt(s: AiStory, articleText: string) {
   return `Write the script for a 30-60 second narrated explainer video about this tech news story.
@@ -83,8 +101,19 @@ async function createExplainer(id: string, d: AssistDeps): Promise<ExplainerView
 
   const html = await d.fetchHtml(s.primaryUrl);
   const imageUrl = (html ? extractImage(html, s.primaryUrl) : null) ?? s.imageUrl; // page blocked us: the card's image
-  const { scenes } = await generate(d.ai, explainerPrompt(s, html ? extractText(html, 3000) : ''), ExplainerScript);
-  await d.store.saveExplainer(id, { imageUrl, scenes, createdAt: new Date() });
+  let scenes: ExplainerView['scenes'];
+  let generated = true;
+  try {
+    scenes = (await generate(d.ai, explainerPrompt(s, html ? extractText(html, 3000) : ''), ExplainerScript, 'watch')).scenes;
+  } catch (error) {
+    if (!(error instanceof AiUnavailable)) throw error;
+    const fallback = summaryExplainer(s.summary);
+    if (!fallback) throw error;
+    console.warn(JSON.stringify({ event: 'watch_summary_fallback', reason: error.reason, storyId: id }));
+    scenes = fallback;
+    generated = false;
+  }
+  if (generated) await d.store.saveExplainer(id, { imageUrl, scenes, createdAt: new Date() });
   return { storyId: id, imageUrl, scenes, seconds: seconds(scenes) };
 }
 
@@ -121,7 +150,7 @@ async function createTryGuide(id: string, d: AssistDeps): Promise<TryGuideView |
   if (s.tryGuide) return { storyId: id, steps: s.tryGuide.steps };
 
   const html = await d.fetchHtml(s.primaryUrl);
-  const { steps } = await generate(d.ai, tryGuidePrompt(s, html ? extractText(html, 2500) : ''), TryGuideScript, withoutUrls);
+  const { steps } = await generate(d.ai, tryGuidePrompt(s, html ? extractText(html, 2500) : ''), TryGuideScript, 'try-guide', withoutUrls);
   await d.store.saveTryGuide(id, { steps, createdAt: new Date() });
   return { storyId: id, steps };
 }
@@ -170,7 +199,7 @@ export async function ask(req: AskRequest, d: AssistDeps): Promise<AskResponse> 
   const found = await d.store.search(`${req.question} ${previous}`.trim(), SEARCH_LIMIT, req.storyIds);
   const cards = [...onScreen, ...found];
 
-  const out = await generate(d.ai, askPrompt(req, cards, new Set(req.storyIds)), AskAnswer);
+  const out = await generate(d.ai, askPrompt(req, cards, new Set(req.storyIds)), AskAnswer, 'ask');
   const used = [...new Set(out.storyNumbers.filter((n) => n < cards.length))].map((n) => cards[n]);
   return {
     answer: out.answer,

@@ -3,7 +3,7 @@
 services:
   mongo:
     image: mongo:8
-    ports: ["${MONGO_PORT:-27017}:27017"]
+    ports: ["127.0.0.1:${MONGO_PORT:-27017}:27017"]
     volumes: [mongo-data:/data/db]
 
   redis:
@@ -14,8 +14,8 @@ services:
     image: temporalio/temporal:latest  # Temporal CLI dev server; not for production
     command: ["server", "start-dev", "--ip", "0.0.0.0", "--db-filename", "/data/temporal.db"]
     ports:
-      - "${TEMPORAL_PORT:-7233}:7233"  # gRPC (workers and clients connect here)
-      - "${TEMPORAL_UI_PORT:-8233}:8233"  # Web UI
+      - "127.0.0.1:${TEMPORAL_PORT:-7233}:7233"  # gRPC (workers and clients connect here)
+      - "127.0.0.1:${TEMPORAL_UI_PORT:-8233}:8233"  # Web UI
     volumes: [temporal-data:/data]
 
 volumes:

@@ -10,6 +10,8 @@
     "preview": "vite preview",
     "test": "tsx --test src/*.test.ts",
     "e2e": "playwright test",
+    "e2e:smoke": "playwright test --config playwright.smoke.config.ts",
+    "e2e:provider": "playwright test --config playwright.provider.config.ts",
     "typecheck": "tsc -p ."
   },
   "devDependencies": {

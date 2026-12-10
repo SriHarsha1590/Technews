@@ -10,8 +10,10 @@ export interface Ai {
 }
 
 /** No key, daily cap reached, or the provider is busy: the reader sees "try again later", never a stack trace. */
+export type AiFailureReason = 'cap' | 'budget_store' | 'provider' | 'validation';
+
 export class AiUnavailable extends Error {
-  constructor(message: string, readonly reason: 'cap' | 'budget_store' | 'provider' = 'provider') { super(message); }
+  constructor(message: string, readonly reason: AiFailureReason = 'provider') { super(message); }
 }
 
 interface Options {

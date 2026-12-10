@@ -24,6 +24,8 @@ jobs:
       - run: npm run test:integration -w @technews/backend
       - run: npm run test:integration -w @technews/temporal-worker
       - run: npm run build -w @technews/frontend
+      - run: npx playwright install --with-deps chromium
+      - run: npm run e2e -w @technews/frontend
       - name: Lint TypeScript
         run: npm run lint
       - name: Check formatting
@@ -33,7 +35,8 @@ jobs:
       - run: npm audit --audit-level=high
       - run: docker build --target api -t technews-api:ci .
       - run: docker build --target worker -t technews-worker:ci .
-      - run: docker build --target web -t technews-web:ci .
+      - run: docker build --target web --build-arg TECHNEWS_RELEASE_SHA=${{ github.sha }} -t technews-web:ci .
+      - run: docker run --rm --entrypoint cat technews-web:ci /usr/share/nginx/html/release.json | node -e "const fs=require('fs');if(JSON.parse(fs.readFileSync(0,'utf8')).sha!==process.env.GITHUB_SHA)process.exit(1)"
       - uses: gitleaks/gitleaks-action@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

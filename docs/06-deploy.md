@@ -8,10 +8,10 @@ For the complete AWS procedure, follow the [EC2 launch runbook](ec2-launch-runbo
 
 For the first invited beta, run this Compose stack on one EC2 instance. Choose the AWS Region and instance size after setting a monthly budget and measuring a staging build and load; this repository has no traffic measurements that justify a fixed size. Use an Ubuntu LTS image supported by Docker Engine, a persistent EBS volume for Docker's named volumes, and off-host MongoDB backups in S3. If Docker data stays on the root EBS volume, terminating the instance may also delete that volume depending on its **Delete on termination** setting. Do not treat an EBS volume or snapshot as a substitute for the MongoDB restore drill below.
 
-1. In EC2, create a security group allowing inbound TCP 80 and 443 from readers and TCP 22 only from the operator's IP. Keep 4000, 27017, and 6379 closed to the internet. Attach a least-privilege instance role with access to the specific S3 backup bucket; do not place AWS access keys in `.env.production`.
+1. In EC2, create a security group allowing inbound TCP 80 and 443 from readers and TCP 22 only from the operator's IP. Keep 5173, 4000, 27017, and 6379 closed to the internet. Attach a least-privilege instance role with access to the specific S3 backup bucket; do not place AWS access keys in `.env.production`.
 2. Launch the instance in a public subnet, attach the EBS storage, and associate an Elastic IP. Create a domain A record pointing at that address. Add an AAAA record only after IPv6 routing and firewall rules are working. Caddy needs the domain and inbound 80/443 to issue and renew HTTPS certificates.
 3. Install Docker Engine and its Compose plugin from Docker's repository, plus Git and AWS CLI v2. Verify `docker compose version` and that the operator can run Docker commands. Put the tested release revision in a dedicated directory on the instance; do not deploy an uncommitted worktree.
-4. Provision the managed Temporal namespace, Firebase authorized domain, Gemini key, VAPID keys, S3 bucket, and alert destination. Fill `.env.production` from the template with `chmod 600`. Run `docker compose -f docker-compose.prod.yml --env-file .env.production config --quiet` before starting the stack. Then run the `up -d --build` command below from that exact release directory.
+4. Provision the managed Temporal namespace, Firebase authorized domain, Gemini key, VAPID keys, S3 bucket, and alert destination. Fill `.env.production` from the template with `chmod 600`, including the tested `RELEASE_SHA`. Use `./deploy/release.sh .env.production` from that exact release directory; it validates the checkout and Compose configuration before building.
 5. Verify the live health endpoint, a completed pipeline run, real reader and admin flows, an uploaded and restored backup, and a delivered alert before inviting readers. Install a host backup timer for `deploy/backup.sh`; the application containers do not schedule host backups themselves.
 
 This is a manual EC2 deployment. The repository's CI workflow checks code but does not provision AWS resources or deploy a release. An invited beta on a public domain is still publicly reachable unless access control is added; decide how beta access will be enforced before sharing the address.
@@ -28,10 +28,10 @@ Use the current [AWS security-group guidance](https://docs.aws.amazon.com/AWSEC2
 ## Start
 
 1. Copy this repository to the server. Keep `.env.production`, `node_modules`, and backups out of source control.
-2. `cp .env.production.example .env.production && chmod 600 .env.production`. Fill every required field. Generate distinct passwords with `openssl rand -hex 32`. URL-safe characters are required for the Mongo application password embedded in `MONGO_URL`.
+2. `cp .env.production.example .env.production && chmod 600 .env.production`. Fill every required field, including `RELEASE_SHA=$(git rev-parse HEAD)`. Generate distinct passwords with `openssl rand -hex 32`. URL-safe characters are required for the Mongo application password embedded in `MONGO_URL`.
 3. In Firebase Authentication, add the domain under **Authorized domains**.
-4. Start: `docker compose -f docker-compose.prod.yml --env-file .env.production up -d --build`.
-5. Check `https://YOUR_DOMAIN/api/v1/health` and `docker compose -f docker-compose.prod.yml --env-file .env.production ps`. The API and worker images run compiled JavaScript as an unprivileged user. Both images have health checks; Compose starts them after Mongo and Redis health checks pass.
+4. Start: `./deploy/release.sh .env.production`.
+5. Check `https://YOUR_DOMAIN/api/v1/health` and run `TECHNEWS_SMOKE_URL=https://YOUR_DOMAIN TECHNEWS_EXPECTED_SHA=$(git rev-parse HEAD) npm run e2e:smoke -w @technews/frontend`. The API and worker images run compiled JavaScript as an unprivileged user. Both images have health checks; Compose starts them after Mongo and Redis health checks pass.
 6. Verify a story enters the feed, a Temporal schedule is present, and the backup and alert jobs below work. If an existing Mongo volume predates `deploy/mongo-init.js`, the application user is **not** created automatically; create it in `technews` with `readWrite` before starting API and worker.
 
 ## Backups and recovery

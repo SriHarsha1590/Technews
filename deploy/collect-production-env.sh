@@ -222,6 +222,9 @@ step "Point your domain A record at the EC2 Elastic IP first."
 ask DOMAIN "Production domain, without https://:"
 [[ -n "$DOMAIN" && "$DOMAIN" != *://* && "$DOMAIN" != */* ]] || { warn "enter a bare domain"; return 1; }
 write_env DOMAIN "$DOMAIN"
+ask RELEASE_SHA "Full tested release commit SHA:"
+[[ "$RELEASE_SHA" =~ ^[a-f0-9]{40}$ ]] || { warn "enter the full 40-character commit SHA"; return 1; }
+write_env RELEASE_SHA "$RELEASE_SHA"
 open_url "https://console.aws.amazon.com/s3/"
 step "Create a private, versioned backup bucket; use its technews prefix."
 ask BACKUP_S3_URI "S3 backup destination (s3://bucket/technews):"
