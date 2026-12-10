@@ -25,6 +25,11 @@ groups:
         labels: { severity: warning }
         annotations:
           summary: API errors exceeded 10 in five minutes
+      - alert: TechNewsPublisherFetchFailed
+        expr: technews_publisher_failed_scheduled_checks >= 3
+        labels: { severity: warning }
+        annotations:
+          summary: "Three failed scheduled fetches from {{ $labels.publisher }} without a successful fetch"
       - alert: TechNewsApiMetricsMissing
         expr: absent(technews_api_requests_total)
         for: 5m

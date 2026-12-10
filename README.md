@@ -2,7 +2,7 @@
 
 Short, trustworthy tech news cards, with a **Try it** button that actually works.
 
-Each card has a headline linking to the most trusted source, an 80-150 word summary, and three buttons:
+Each feed card shows the full 60–100 word news brief. The headline opens a reader with publisher attribution and three tools:
 
 - **Try it**: verified official links and AI-written steps (steps are never links).
 - **Watch**: a 30-60 second explainer using the article image and the browser's own free voice.
@@ -27,11 +27,12 @@ npm run refresh                   # optional: run the pipeline once right now
 ```
 
 While the worker is running, the `pipeline` schedule runs `refreshWorkflow` **every 5 minutes**:
-ingest every feed -> group -> summarize -> card images -> Try it links -> re-rank. The web app does not poll:
-new cards appear when the page is reloaded or when a reader presses **Refresh stories**. That button checks for cards the pipeline has already published; it does not start another pipeline run.
+ingest every feed -> group -> summarize -> card images -> Try it links -> re-rank. The reader checks
+the current feed for new publications and shows a **New stories available** notice. Readers can also
+reload published cards with **Refresh**, a pull-down gesture at the top of the feed, or **R**.
 
 The admin dashboard's **Run news pipeline** button does the same as `npm run refresh`: it starts
-`refreshWorkflow` through the API (`POST /api/v1/refresh`). In production, only the user ids in
+`refreshWorkflow` through the API (`POST /api/v1/refresh`). Only the user IDs in
 `REFRESH_ADMIN_UIDS` can start that run because it fetches sources and spends AI quota. If a run is
 already active, the dashboard follows its status and does not start another one.
 
@@ -94,7 +95,7 @@ Local infrastructure is defined in [`docker-compose.yml`](docker-compose.yml). T
 - [x] Monorepo + shared types
 - [x] Ingestion from ~50 curated English-language feeds with trust tiers
 - [x] Grouping the same event across sources
-- [x] AI summaries (80-150 words, enforced), with daily cost cap and rate limit
+- [x] AI news briefs (60–100 words, enforced), with daily cost cap and rate limit
 - [x] Ranked feed snapshots in Redis
 - [x] API + card UI
 - [x] Try it, Ask and Watch on every card

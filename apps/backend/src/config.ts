@@ -12,7 +12,7 @@ export const config = {
   firebaseProjectId: process.env.FIREBASE_PROJECT_ID ?? '', // empty: sign-in features answer 503
   vapidPublicKey: process.env.VAPID_PUBLIC_KEY ?? '', // empty: notifications unavailable
   trustProxy: Number(process.env.TRUST_PROXY ?? 0), // proxies in front of the API: 1 behind Nginx or a PaaS load balancer
-  refreshAdminUids: (process.env.REFRESH_ADMIN_UIDS ?? '').split(',').map((s) => s.trim()).filter(Boolean), // empty: any signed-in reader
+  refreshAdminUids: (process.env.REFRESH_ADMIN_UIDS ?? '').split(',').map((s) => s.trim()).filter(Boolean), // empty: manual refresh is disabled
   webOrigins: (process.env.WEB_ORIGINS ?? 'http://localhost:5173').split(',').map((s) => s.trim()).filter(Boolean),
 };
 

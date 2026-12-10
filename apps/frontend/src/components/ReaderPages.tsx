@@ -1,31 +1,55 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import type { PublisherHealth } from '@technews/shared';
 import { useAuth } from '../auth';
-import { fetchAdmin, fetchStory } from '../api';
-import { Link } from '../router';
+import { fetchAdmin } from '../api';
+import { navigate } from '../router';
 import { StackSettings } from './AccountSettings';
 import { RefreshButton } from './RefreshButton';
-import { StoryCard } from './StoryCard';
-import { AskPanel } from './AskPanel';
 
-export function WelcomePage() {
-  const { user } = useAuth();
-  return <div className="page"><h2>Make TechNews yours</h2><p>Choose technologies to follow. You can change these in your profile anytime.</p><StackSettings /><Link className="primary" href="/?view=foryou" onClick={() => { if (user) localStorage.setItem(`welcome:${user.uid}`, 'done'); }}>Start reading</Link><Link href="/" onClick={() => { if (user) localStorage.setItem(`welcome:${user.uid}`, 'done'); }}>Skip for now</Link></div>;
+export function WelcomePage({ next }: { next?: string }) {
+  return <div className="page access-page"><h2>Make TechNews yours</h2><p>Choose the technologies you want to follow. You can change these in your profile anytime.</p>
+    <StackSettings onContinue={(topics) => navigate(next && next !== '/' && next !== '/welcome' ? next : topics ? '/?view=foryou' : '/', { replace: true })} />
+  </div>;
 }
 
 export function AdminPage() {
   const { user, token } = useAuth();
   const status = useQuery({ queryKey: ['admin', user?.uid], queryFn: async () => fetchAdmin(await token()), refetchInterval: 10_000 });
-  return <div className="page"><h2>Admin dashboard</h2><p>Monitor feed delivery and manage a pipeline refresh.</p>{status.isPending ? <p role="status">Loading service status…</p> : status.isError ? <p role="alert">{status.error.message}</p> : <><dl className="admin-status"><dt>MongoDB</dt><dd>{status.data.mongo ? 'Available' : 'Unavailable'}</dd><dt>Redis</dt><dd>{status.data.redis ? 'Available' : 'Unavailable'}</dd><dt>Pipeline</dt><dd>{status.data.pipeline.state}</dd><dt>Last started</dt><dd>{status.data.pipeline.startedAt ? new Date(status.data.pipeline.startedAt).toLocaleString() : 'Never'}</dd><dt>Last finished</dt><dd>{status.data.pipeline.finishedAt ? new Date(status.data.pipeline.finishedAt).toLocaleString() : 'Not yet'}</dd><dt>Feed published</dt><dd>{status.data.feedVersion ? new Date(status.data.feedVersion).toLocaleString() : 'No snapshot'}</dd></dl><RefreshButton onUpdate={() => { void status.refetch(); }} /></>}</div>;
+  return <div className="page"><h2>Admin dashboard</h2><p>Monitor feed delivery and manage a pipeline refresh.</p>{status.isPending ? <p role="status">Loading service status…</p> : status.isError ? <p role="alert">{status.error.message}</p> : <>
+    <dl className="admin-status">
+      <dt>MongoDB</dt><dd>{status.data.mongo ? 'Available' : 'Unavailable'}</dd>
+      <dt>Redis</dt><dd>{status.data.redis ? 'Available' : 'Unavailable'}</dd>
+      <dt>Pipeline</dt><dd>{status.data.pipeline.state}</dd>
+      <dt>Last started</dt><dd>{displayTime(status.data.pipeline.startedAt)}</dd>
+      <dt>Last finished</dt><dd>{displayTime(status.data.pipeline.finishedAt)}</dd>
+      <dt>Feed published</dt><dd>{status.data.feedVersion ? displayTime(status.data.feedVersion) : 'No snapshot'}</dd>
+    </dl>
+    <RefreshButton onUpdate={() => { void status.refetch(); }} />
+    <PublisherHealthTable publishers={status.data.publishers} now={status.dataUpdatedAt} />
+  </>}</div>;
 }
 
-export function StoryPage({ id }: { id: string }) {
-  const [asking, setAsking] = useState(false);
-  const story = useQuery({ queryKey: ['story', id], queryFn: () => fetchStory(id), enabled: /^[a-f0-9]{24}$/.test(id) });
-  useEffect(() => {
-    document.title = `${story.data?.title ?? 'Story'} · TechNews`;
-  }, [id, story.data]);
-  return <div className="scroll"><Link href="/">Back to stories</Link>{!id || !/^[a-f0-9]{24}$/.test(id) ? <p>Invalid story link.</p> : story.isPending ? <p role="status">Loading story…</p> : story.isError ? <p role="alert">This story is unavailable or has expired.</p> : <><StoryCard story={story.data} onAsk={() => setAsking(true)} /><AskPanel open={asking} onClose={() => setAsking(false)} stories={[story.data]} focus={story.data} onClearFocus={() => {}} onShowStory={() => setAsking(false)} /></>}</div>;
+const displayTime = (value: string | number | null) => value ? new Date(value).toLocaleString() : 'Never';
+
+function publisherStatus(publisher: PublisherHealth, now: number) {
+  if (publisher.lastFailureAt && publisher.lastFailureAt > (publisher.lastSuccessAt ?? '')) return 'Fetch failed';
+  if (!publisher.lastSuccessAt) return 'Waiting for first fetch';
+  return now - Date.parse(publisher.lastSuccessAt) > 30 * 60_000 ? 'Fetch overdue' : 'Healthy';
+}
+
+function PublisherHealthTable({ publishers, now }: { publishers: PublisherHealth[] | null; now: number }) {
+  return <section className="settings-section">
+    <h3 id="publisher-health">Publisher health</h3>
+    {publishers === null ? <p>Publisher health is temporarily unavailable.</p> : !publishers?.length ? <p>Publisher activity appears after the next pipeline run.</p> : <div className="publisher-health" tabIndex={0}>
+      <table aria-labelledby="publisher-health">
+        <thead><tr><th scope="col">Publisher</th><th scope="col">Status</th><th scope="col">Last successful fetch</th><th scope="col">Last new article</th></tr></thead>
+        <tbody>{publishers.map((publisher) => <tr key={publisher.id}>
+          <th scope="row">{publisher.name}</th><td>{publisherStatus(publisher, now)}</td><td>{displayTime(publisher.lastSuccessAt)}</td><td>{displayTime(publisher.lastNewArticleAt)}</td>
+        </tr>)}</tbody>
+      </table>
+    </div>}
+  </section>;
 }
 
 interface InstallEvent extends Event { prompt(): Promise<void>; userChoice: Promise<{ outcome: string }> }

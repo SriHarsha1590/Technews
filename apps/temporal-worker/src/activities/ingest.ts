@@ -1,9 +1,9 @@
 import Parser from 'rss-parser';
-import { log } from '@temporalio/activity';
-import { RETENTION_DAYS, type Article, type Source } from '@technews/shared';
+import { Context, log } from '@temporalio/activity';
+import { PUBLISHER_HEALTH_COLLECTION, RETENTION_DAYS, type Article, type PublisherHealthDoc, type Source } from '@technews/shared';
 import { safeFetchFeed } from '@technews/shared/safe-fetch';
 import { SOURCES } from '../sources';
-import { articles } from '../db';
+import { articles, database } from '../db';
 import { articleId } from '../url';
 import { USER_AGENT } from '../config';
 import { authorOf, imageOf, type FeedItemMedia } from '../media';
@@ -43,16 +43,80 @@ export async function listSources(): Promise<Source[]> {
   return SOURCES;
 }
 
-/** Fetch one feed and save new items. Fetch + save in one activity keeps article text out of workflow history. */
-export async function ingestSource(source: Source): Promise<IngestResult> {
-  const xml = await safeFetchFeed(source.url, { userAgent: USER_AGENT, timeoutMs: 20_000 });
-  if (!xml) throw new Error(`Feed unavailable: ${source.id}`);
-  const feed = await parser.parseString(xml);
+async function updatePublisherHealth(source: Source, dates: { lastSuccessAt?: Date; lastFailureAt?: Date }, scheduledAt?: number) {
+  try {
+    const health = (await database()).collection<PublisherHealthDoc>(PUBLISHER_HEALTH_COLLECTION);
+    // Read from stored articles so a retried or partially acknowledged write still contributes to freshness.
+    const newest = dates.lastSuccessAt ? await (await articles()).findOne<Pick<Article, 'fetchedAt'>>(
+      { sourceId: source.id }, { sort: { fetchedAt: -1 }, projection: { _id: 0, fetchedAt: 1 } },
+    ) : null;
+    const timestamps = { ...dates, ...(newest ? { lastNewArticleAt: newest.fetchedAt } : {}) };
+    const latestDates = Object.fromEntries(Object.entries(timestamps).map(([key, date]) => [
+      key, { $max: [`$${key}`, date] },
+    ]));
+    let scheduleHealth = {};
+    if (dates.lastSuccessAt) {
+      scheduleHealth = {
+        failedScheduledChecks: {
+          $cond: [{ $gte: [dates.lastSuccessAt, { $ifNull: ['$lastFailureAt', new Date(0)] }] }, 0, '$failedScheduledChecks'],
+        },
+      };
+    } else if (scheduledAt !== undefined) {
+      const schedule = new Date(scheduledAt);
+      const newFailure = { $and: [
+        { $gt: [schedule, { $ifNull: ['$lastFailedScheduleAt', new Date(0)] }] },
+        { $gt: [dates.lastFailureAt, { $ifNull: ['$lastSuccessAt', new Date(0)] }] },
+      ] };
+      scheduleHealth = {
+        lastFailedScheduleAt: { $max: ['$lastFailedScheduleAt', schedule] },
+        failedScheduledChecks: {
+          $cond: [newFailure, { $min: [3, { $add: [{ $ifNull: ['$failedScheduledChecks', 0] }, 1] }] }, '$failedScheduledChecks'],
+        },
+      };
+    }
+    await health.updateOne({ _id: source.id }, [{
+      $set: { ...latestDates, ...scheduleHealth, name: { $literal: source.name } },
+    }], { upsert: true });
+  } catch {
+    log.warn('could not record publisher health', { source: source.id });
+  }
+}
+
+/** Fetch and save in one activity to keep article text out of workflow history. */
+export const ingestSource = createSourceIngester((url) => safeFetchFeed(url, { userAgent: USER_AGENT, timeoutMs: 20_000 }));
+
+export function createSourceIngester(fetchFeed: (url: string) => Promise<string>) {
+  return async (source: Source, scheduledAt?: number): Promise<IngestResult> => {
+    const checkedAt = new Date();
+    let feed: Awaited<ReturnType<typeof parser.parseString>>;
+    try {
+      const xml = await fetchFeed(source.url);
+      if (!xml) throw new Error(`Feed unavailable: ${source.id}`);
+      feed = await parser.parseString(xml);
+    } catch (error) {
+      const { attempt, retryPolicy } = Context.current().info;
+      const maxAttempts = retryPolicy?.maximumAttempts;
+      // An early attempt can fail and recover in the same scheduled run.
+      const exhausted = maxAttempts !== undefined && maxAttempts > 0 && attempt >= maxAttempts;
+      await updatePublisherHealth(source, { lastFailureAt: checkedAt }, exhausted ? scheduledAt : undefined);
+      throw error;
+    }
+
+    try {
+      return await saveFeedItems(source, feed.items ?? []);
+    } finally {
+      // A healthy fetch can return articles we already know about.
+      await updatePublisherHealth(source, { lastSuccessAt: checkedAt });
+    }
+  };
+}
+
+async function saveFeedItems(source: Source, items: Item[]): Promise<IngestResult> {
   const now = new Date();
   const oldest = now.getTime() - RETENTION_DAYS * 86_400_000;
   const docs: Article[] = [];
 
-  for (const item of (feed.items ?? []).slice(0, MAX_ITEMS_PER_SOURCE)) {
+  for (const item of items.slice(0, MAX_ITEMS_PER_SOURCE)) {
     if (!item.link || !item.title) continue;
     let id: string;
     try {

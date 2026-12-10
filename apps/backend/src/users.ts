@@ -4,6 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { MongoServerError, type MongoClient } from 'mongodb';
 import {
   DEFAULT_DIGEST,
+  readableBrief,
   type BookmarkDoc,
   type DigestSettings,
   type HistoryDoc,
@@ -20,6 +21,8 @@ import { toCard } from './stores';
 
 export interface UserStore {
   me(uid: string): Promise<Me>;
+  acceptTerms(uid: string, version: string): Promise<Me>;
+  completeOnboarding(uid: string, stack?: string[]): Promise<Me>;
   setStack(uid: string, stack: string[]): Promise<void>;
   setDigest(uid: string, digest: DigestSettings): Promise<void>;
   bookmarkIds(uid: string, max: number): Promise<string[]>;
@@ -29,7 +32,7 @@ export interface UserStore {
   removeBookmark(uid: string, storyId: string): Promise<void>;
   /** Adds the story to History, or moves it to the top if it's already there. */
   recordRead(uid: string, story: StoryCard, watched: boolean): Promise<void>;
-  /** Ids of stories read since `since`, newest first: the feed hides these. */
+  /** Ids of stories read since `since`, newest first. */
   readIds(uid: string, since: Date, max: number): Promise<string[]>;
   /** Newest first: by last read, or by last watched for "watched". */
   historyPage(uid: string, filter: HistoryFilter, offset: number, count: number): Promise<HistoryEntry[]>;
@@ -37,6 +40,7 @@ export interface UserStore {
   clearHistory(uid: string): Promise<void>;
   stats(uid: string): Promise<MeStats>;
   savePush(uid: string, sub: { endpoint: string; keys: { p256dh: string; auth: string } }): Promise<void>;
+  hasPush(uid: string, endpoint: string): Promise<boolean>;
   removePush(uid: string, endpoint: string): Promise<void>;
 }
 
@@ -96,10 +100,31 @@ export function mongoUserStore(client: MongoClient, dbName: string): UserStore {
     return users.updateOne({ _id: uid }, { $set: { ...set, updatedAt: now }, $setOnInsert: defaults }, { upsert: true });
   };
 
+  async function me(uid: string): Promise<Me> {
+    const u = await users.findOne({ _id: uid });
+    const stack = u?.stack ?? [];
+    return {
+      uid,
+      stack,
+      digest: u?.digest ?? { ...DEFAULT_DIGEST },
+      termsAcceptance: u?.termsAcceptance ? { version: u.termsAcceptance.version, acceptedAt: u.termsAcceptance.acceptedAt.toISOString() } : null,
+      onboardingCompleted: u?.onboardingCompleted ?? stack.length > 0,
+    };
+  }
+
   return {
-    async me(uid) {
-      const u = await users.findOne({ _id: uid });
-      return { uid, stack: u?.stack ?? [], digest: u?.digest ?? { ...DEFAULT_DIGEST } };
+    me,
+    async acceptTerms(uid, version) {
+      return withLimitLock(uid, async () => {
+        const current = await me(uid);
+        if (current.termsAcceptance?.version === version) return current;
+        await upsert(uid, { termsAcceptance: { version, acceptedAt: new Date() } });
+        return me(uid);
+      });
+    },
+    async completeOnboarding(uid, stack) {
+      await upsert(uid, { onboardingCompleted: true, ...(stack === undefined ? {} : { stack }) });
+      return me(uid);
     },
     async setStack(uid, stack) {
       await upsert(uid, { stack });
@@ -122,7 +147,7 @@ export function mongoUserStore(client: MongoClient, dbName: string): UserStore {
       const old = missing.length ? await stories.find({ _id: { $in: missing } }).toArray() : [];
       const byId = new Map(old.map((d) => [d._id, d]));
       return docs.flatMap((d) => {
-        if (d.story) return [d.story];
+        if (d.story) return [{ ...d.story, summary: readableBrief(d.story.summary) }];
         const s = byId.get(d.storyId);
         return s ? [toCard(s)] : [];
       });
@@ -170,7 +195,11 @@ export function mongoUserStore(client: MongoClient, dbName: string): UserStore {
         .skip(offset)
         .limit(count)
         .toArray();
-      return docs.map((d) => ({ story: d.story, readAt: d.readAt.toISOString(), watchedAt: d.watchedAt?.toISOString() ?? null }));
+      return docs.map((d) => ({
+        story: { ...d.story, summary: readableBrief(d.story.summary) },
+        readAt: d.readAt.toISOString(),
+        watchedAt: d.watchedAt?.toISOString() ?? null,
+      }));
     },
     async removeHistory(uid, storyId) {
       await history.deleteOne({ _id: `${uid}:${storyId}` });
@@ -199,6 +228,9 @@ export function mongoUserStore(client: MongoClient, dbName: string): UserStore {
     },
     async removePush(uid, endpoint) {
       await pushes.deleteOne({ _id: endpointId(endpoint), userId: uid });
+    },
+    async hasPush(uid, endpoint) {
+      return Boolean(await pushes.findOne({ _id: endpointId(endpoint), userId: uid }, { projection: { _id: 1 } }));
     },
   };
 }

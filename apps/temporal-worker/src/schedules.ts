@@ -22,7 +22,7 @@ export async function ensureSchedules(client: Client): Promise<void> {
       type: 'startWorkflow' as const,
       workflowType: s.workflowType,
       taskQueue: TASK_QUEUE,
-      args: [],
+      args: s.id === 'pipeline' ? [true] : [],
       workflowExecutionTimeout: '30 minutes', // a stuck run can't block the schedule forever
     };
     const policies = { overlap: ScheduleOverlapPolicy.SKIP, catchupWindow: '1 minute' }; // never pile up runs, even after downtime

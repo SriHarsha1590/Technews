@@ -11,6 +11,8 @@ loads the matching stories from MongoDB, and returns them as cards. This guide a
 | Endpoint | What it returns |
 |---|---|
 | `GET /api/v1/feed?category=ai&limit=20&cursor=...` | The next page of cards, ranked |
+| `GET /api/v1/feed?category=ai&q=compiler&publisher=GitHub+Blog` | Search recent stories by keyword and any credited publisher. Filters work together. |
+| `GET /api/v1/publishers` | Names of publishers represented in recent stories |
 | `GET /api/v1/stories/:id` | One story with every source that covered it |
 | `GET /api/v1/health` | Whether MongoDB and Redis are reachable |
 | `GET /api/v1/metrics` | Operational counters and feed freshness for monitoring |
@@ -55,9 +57,10 @@ run in milliseconds without MongoDB or Redis. Production passes in the real ones
 4. **Snapshot expired?** (cursors older than 30 minutes) Continue from the newest snapshot at the same
    position instead of failing.
 5. **Load the cards** from MongoDB in one `$in` query and put them back in Redis's order.
-6. **Redis down or empty?** Rank directly from MongoDB using the `score` the worker saves there.
+6. **Redis down or empty?** Rank recent stories directly from MongoDB using the same publisher rotation as the worker. Within each round, stories follow the score based on recency and coverage.
    `meta.servedFrom` says which path was used.
-7. **Set `Cache-Control`** so browsers and Cloudflare can reuse responses:
+7. Ranked feeds include `meta.latestStoryAt` on the first page. When serving a Redis snapshot, the API considers stories added by that snapshot's publication time. The browser uses this value to distinguish new stories from ranking changes. The first personalized page returns a timestamp scoped to the reader's topics.
+8. **Set `Cache-Control`** so browsers and Cloudflare can reuse responses:
 
 | Response | Header | Why |
 |---|---|---|
@@ -65,6 +68,8 @@ run in milliseconds without MongoDB or Redis. Production passes in the real ones
 | Later pages | `public, max-age=600` | A pinned snapshot never changes |
 | MongoDB fallback | `public, max-age=30` | Try Redis again soon |
 | Errors | `no-store` | Never cache a failure |
+
+Requests with `q` or `publisher` query MongoDB across the seven-day retention window. Keyword results sort by text relevance and then publication date. Publisher-only results sort by publication date. A search cursor preserves its original filters and excludes stories added after the first page. Subsequent edits to existing stories can affect the live results. Use Refresh to rerun a search.
 
 ---
 

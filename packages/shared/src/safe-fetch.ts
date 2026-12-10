@@ -202,14 +202,24 @@ export async function safeFetchFeed(
     { maxBytes: 2_000_000, ...options },
     false,
   );
-  return result &&
-    result.status >= 200 &&
-    result.status < 300 &&
-    /^(?:application\/(?:rss\+xml|atom\+xml|rdf\+xml|xml)|text\/(?:xml|plain))(?:;|\s|$)/i.test(
-      result.contentType,
+  if (!result || result.status < 200 || result.status >= 300) return "";
+  const mediaType = result.contentType.split(";", 1)[0].trim().toLowerCase();
+  if (
+    /^(?:application\/(?:rss\+xml|atom\+xml|rdf\+xml|xml)|text\/(?:xml|plain))$/.test(
+      mediaType,
     )
-    ? result.html
-    : "";
+  ) {
+    return result.html;
+  }
+  // Some publishers serve their XML as a generic download.
+  if (mediaType === "application/octet-stream") {
+    const document = result.html.replace(
+      /^(?:\s|<\?[\s\S]*?\?>|<!--[\s\S]*?-->)+/,
+      "",
+    );
+    if (/^<(?:rss|feed|rdf:RDF)(?=[\s/>])/.test(document)) return result.html;
+  }
+  return "";
 }
 
 /** Check an HTTPS destination without reading its body. Every redirect is revalidated. */

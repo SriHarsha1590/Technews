@@ -4,11 +4,19 @@ import type { Category, StorySource, TryLinkType } from './types';
 import type { ExplainerScene } from './ai';
 import { FEED_NAMES } from './feed';
 
+export const SEARCH_LENGTH = 100;
+export const PUBLISHER_LENGTH = 120;
+export const StoryFilters = z.object({
+  q: z.string().trim().max(SEARCH_LENGTH).default(''),
+  publisher: z.string().trim().max(PUBLISHER_LENGTH).default(''),
+});
+export type StoryFilters = z.infer<typeof StoryFilters>;
+
 export const FeedQuery = z.object({
   category: z.enum(FEED_NAMES).default('all'),
   cursor: z.string().max(200).optional(),
   limit: z.coerce.number().int().min(1).max(50).default(20),
-});
+}).extend(StoryFilters.partial().shape);
 export type FeedQuery = z.infer<typeof FeedQuery>;
 
 export const StoryIdParam = z.string().regex(/^[a-f0-9]{24}$/, 'must be a 24-character story id');
@@ -43,7 +51,7 @@ export interface StoryDetail extends StoryCard {
 
 export interface FeedResponse {
   data: StoryCard[];
-  meta: { nextCursor: string | null; servedFrom: 'redis' | 'mongo' };
+  meta: { nextCursor: string | null; servedFrom: 'redis' | 'mongo'; latestStoryAt?: string | null };
 }
 
 export interface ApiErrorBody {
@@ -98,15 +106,47 @@ export interface RefreshStatus {
   feedVersion: number | null; // changes each time the worker publishes new cards
 }
 
+export const PUBLISHER_HEALTH_COLLECTION = 'publisher_health';
+
+export interface PublisherHealth {
+  id: string;
+  name: string;
+  lastSuccessAt: string | null;
+  lastNewArticleAt: string | null;
+  lastFailureAt: string | null;
+  failedScheduledChecks?: number;
+}
+
+export interface PublisherHealthDoc {
+  _id: string;
+  name: string;
+  lastSuccessAt?: Date;
+  lastNewArticleAt?: Date;
+  lastFailureAt?: Date;
+  failedScheduledChecks?: number;
+  lastFailedScheduleAt?: Date;
+}
+
+export interface AdminStatus {
+  mongo: boolean;
+  redis: boolean;
+  pipeline: Omit<RefreshStatus, 'feedVersion'>;
+  feedVersion: number | null;
+  publishers: PublisherHealth[] | null;
+}
+
 // ---------- Accounts ----------
 
 export const DEFAULT_DIGEST = { enabled: false, hour: 8, timeZone: 'UTC' } as const;
+export const TERMS_VERSION = '2026-12-10';
+export const TermsAcceptance = z.object({ version: z.literal(TERMS_VERSION) });
 
 const Tag = z.string().trim().toLowerCase().min(1).max(40);
 
 export const StackUpdate = z.object({
   stack: z.array(Tag).max(20).transform((tags) => [...new Set(tags)]),
 });
+export const OnboardingUpdate = StackUpdate.partial();
 
 function isTimeZone(tz: string): boolean {
   try {
@@ -145,12 +185,14 @@ export interface Me {
   uid: string;
   stack: string[];
   digest: { enabled: boolean; hour: number; timeZone: string };
+  termsAcceptance: { version: string; acceptedAt: string } | null;
+  onboardingCompleted: boolean;
 }
 
 /** A simple page of cards: "For you" and "Saved" use this. */
 export interface StoryPage {
   data: StoryCard[];
-  meta: { nextCursor: string | null };
+  meta: { nextCursor: string | null; latestStoryAt?: string | null };
 }
 
 export const HistoryQuery = PageQuery.extend({

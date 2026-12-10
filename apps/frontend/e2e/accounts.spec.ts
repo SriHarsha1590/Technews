@@ -1,5 +1,8 @@
 import { test, expect, type Page, type Route } from '@playwright/test';
+import * as shared from '@technews/shared';
 import type { HistoryEntry, Me, StoryCard } from '@technews/shared';
+
+const { TERMS_VERSION } = (shared as typeof shared & { default?: typeof shared }).default ?? shared;
 
 // The API is mocked; sign-in is faked with the dev-only window.__TECHNEWS_TEST_AUTH__ hook.
 
@@ -23,8 +26,42 @@ test('first visit guides a reader through topics and allows skipping', async ({ 
   await setup(page, { signedIn: true, fresh: true });
   await page.goto('/');
   await expect(page.getByRole('heading', { name: 'Make TechNews yours' })).toBeVisible();
-  await page.getByRole('link', { name: 'Skip for now' }).click();
+  await page.getByRole('button', { name: 'Skip for now' }).click();
   await expect(page).toHaveURL(/\/$/);
+  await expect(page.getByRole('heading', { name: 'Latest stories' })).toBeVisible();
+});
+
+test('first visit offers sign-in and remembers choosing guest access', async ({ page }) => {
+  await setup(page, { signedIn: false, newDevice: true });
+  await page.goto('/');
+  await expect(page.getByRole('link', { name: 'Sign in' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Create account' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Terms of Use' })).toBeVisible();
+  await page.getByRole('button', { name: 'Continue as guest' }).click();
+  await expect(page.getByRole('heading', { name: 'Latest stories' })).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Latest stories' })).toBeVisible();
+});
+
+test('new Google reader accepts Terms and saves topics before entering For You', async ({ page }) => {
+  const be = await setup(page, { signedIn: false, fresh: true, newDevice: true, unaccepted: true });
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Sign in' }).click();
+  await page.getByRole('button', { name: 'Continue with Google' }).click();
+  await expect(page.getByRole('heading', { name: 'Review the Terms of Use' })).toBeVisible();
+  await page.getByRole('link', { name: 'Terms of Use' }).click();
+  await expect(page.getByRole('heading', { name: 'Terms of Use' })).toBeVisible();
+  await page.getByRole('link', { name: 'Back to TechNews' }).click();
+  await expect(page.getByRole('button', { name: 'Accept and continue' })).toBeDisabled();
+  await page.getByLabel('I accept the Terms of Use.').check();
+  await page.getByRole('button', { name: 'Accept and continue' }).click();
+  await page.getByRole('button', { name: 'vite', exact: true }).click();
+  await page.getByRole('button', { name: 'Save and continue' }).click();
+  await expect(page).toHaveURL(/\?view=foryou$/);
+  await expect(page.getByRole('heading', { name: 'Story number 2' })).toBeVisible();
+  expect(be.me.termsAcceptance?.version).toBe(TERMS_VERSION);
+  expect(be.me.onboardingCompleted).toBe(true);
+  expect(be.me.stack).toEqual(['vite']);
 });
 
 test('ordinary readers cannot see administrator controls', async ({ page }) => {
@@ -37,11 +74,21 @@ test('ordinary readers cannot see administrator controls', async ({ page }) => {
 test('administrators see service health and pipeline controls', async ({ page }) => {
   await setup(page, { signedIn: true });
   await page.route('**/me/capabilities', (route) => route.fulfill({ json: { data: { admin: true } } }));
-  await page.route('**/me/admin', (route) => route.fulfill({ json: { data: { mongo: true, redis: true, pipeline: { state: 'idle', startedAt: null, finishedAt: null }, feedVersion: null } } }));
+  const recent = new Date().toISOString();
+  await page.route('**/me/admin', (route) => route.fulfill({ json: { data: {
+    mongo: true, redis: true, pipeline: { state: 'idle', startedAt: null, finishedAt: null }, feedVersion: null,
+    publishers: [
+      { id: 'ars', name: 'Ars Technica', lastSuccessAt: recent, lastNewArticleAt: null, lastFailureAt: null },
+      { id: 'github', name: 'GitHub Blog', lastSuccessAt: null, lastNewArticleAt: null, lastFailureAt: recent },
+    ],
+  } } }));
   await page.goto('/admin');
   await expect(page.getByRole('heading', { name: 'Admin dashboard' })).toBeVisible();
   await expect(page.getByText('MongoDB', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Run news pipeline', exact: true })).toBeVisible();
+  const health = page.getByRole('table', { name: 'Publisher health' });
+  await expect(health.getByRole('row', { name: /Ars Technica/ })).toContainText('Healthy');
+  await expect(health.getByRole('row', { name: /GitHub Blog/ })).toContainText('Fetch failed');
 });
 
 interface Backend {
@@ -51,17 +98,21 @@ interface Backend {
   calls: { method: string; path: string; auth: string | null; body: unknown }[];
 }
 
-async function setup(p: Page, opts: { signedIn: boolean; fresh?: boolean; stack?: string[]; saved?: string[]; history?: HistoryEntry[] }) {
+async function setup(p: Page, opts: { signedIn: boolean; fresh?: boolean; stack?: string[]; saved?: string[]; history?: HistoryEntry[]; newDevice?: boolean; unaccepted?: boolean }) {
   const be: Backend = {
-    me: { uid: 'test-user', stack: opts.stack ?? [], digest: { enabled: false, hour: 8, timeZone: 'UTC' } },
+    me: {
+      uid: 'test-user', stack: opts.stack ?? [], digest: { enabled: false, hour: 8, timeZone: 'UTC' },
+      termsAcceptance: opts.unaccepted ? null : { version: TERMS_VERSION, acceptedAt: '2026-12-10T00:00:00.000Z' },
+      onboardingCompleted: !opts.fresh,
+    },
     saved: opts.saved ?? [],
     history: opts.history ?? [],
     calls: [],
   };
-  await p.addInitScript(({ signedIn, fresh }) => {
-    if (!fresh) localStorage.setItem('welcome:test-user', 'done');
+  await p.addInitScript(({ signedIn, newDevice }) => {
+    if (!newDevice) localStorage.setItem('technews:guest', 'yes');
     window.__TECHNEWS_TEST_AUTH__ = { user: signedIn ? { uid: 'test-user', name: 'Test Reader' } : null };
-  }, { signedIn: opts.signedIn, fresh: opts.fresh ?? false });
+  }, { signedIn: opts.signedIn, newDevice: opts.newDevice ?? false });
 
   await p.route('**/api/v1/**', async (route: Route) => {
     const req = route.request();
@@ -75,6 +126,15 @@ async function setup(p: Page, opts: { signedIn: boolean; fresh?: boolean; stack?
     if (path === '/feed') return json({ data: all, meta: { nextCursor: null, servedFrom: 'redis' } });
     if (path === '/tags/popular') return json({ data: [{ tag: 'react', count: 5 }, { tag: 'vite', count: 3 }] });
     if (path === '/me') return json({ data: be.me });
+    if (path === '/me/terms') {
+      be.me.termsAcceptance = { version: body.version, acceptedAt: new Date().toISOString() };
+      return json({ data: be.me });
+    }
+    if (path === '/me/onboarding') {
+      be.me.onboardingCompleted = true;
+      if (body.stack) be.me.stack = body.stack;
+      return json({ data: be.me });
+    }
     if (path === '/me/capabilities') return json({ data: { admin: false } });
     if (path === '/me/stack') {
       be.me.stack = body.stack;
@@ -135,24 +195,28 @@ async function openAccountMenu(p: Page, item: 'Profile' | 'Saved' | 'History' | 
 test('without sign-in set up, no account features appear', async ({ page: p }) => {
   await p.route('**/api/v1/feed**', (r) => r.fulfill({ json: { data: [story(1)], meta: { nextCursor: null, servedFrom: 'redis' } } }));
   await p.goto('/');
+  await p.getByRole('button', { name: 'Continue as guest' }).click();
   await expect(p.getByRole('heading', { name: 'Story number 1' })).toBeVisible();
   await expect(p.getByRole('link', { name: 'Sign in' })).toHaveCount(0);
   await expect(p.getByRole('button', { name: 'Save' })).toHaveCount(0);
   await expect(p.getByRole('button', { name: 'For you' })).toHaveCount(0);
 });
 
-test('signed out: Save opens the sign-in page, and signing in comes back to the feed', async ({ page: p }) => {
+test('guest Save prompts sign-in and returns to the same article', async ({ page: p }) => {
   await setup(p, { signedIn: false });
   await p.goto('/?category=dev');
-  await p.getByRole('article').first().getByRole('button', { name: 'Save' }).click();
+  await p.getByRole('link', { name: 'Story number 1' }).click();
+  const storyUrl = p.url();
+  await p.getByRole('button', { name: 'Save', exact: true }).click();
 
-  await expect(p).toHaveURL(/\/signin\?next=%2F%3Fcategory%3Ddev$/);
+  await expect(p).toHaveURL(/\/signin\?next=%2Fstory/);
   await expect(p.getByRole('heading', { name: 'Sign in', exact: true })).toBeVisible();
-  await expect(p.getByText("Stories you've already read stay out of your feed.")).toBeVisible();
 
   await p.getByRole('button', { name: 'Continue with Google' }).click();
-  await expect(p).toHaveURL(/\/\?category=dev$/);
+  await expect(p).toHaveURL(storyUrl);
   await expect(p.getByRole('button', { name: 'Your account' })).toBeVisible();
+  await p.getByRole('link', { name: 'Back to feed' }).click();
+  await expect(p).toHaveURL(/\?category=dev$/);
   await expect(p.getByRole('button', { name: 'For you' })).toBeVisible();
 });
 
@@ -175,24 +239,43 @@ test('email sign-in: a wrong password explains itself, then the right one signs 
   await expect(p.getByRole('button', { name: 'Your account' })).toBeVisible();
 });
 
-test('create an account and reset a password', async ({ page: p }) => {
+test('existing readers can request a password reset and return to sign in', async ({ page: p }) => {
   await setup(p, { signedIn: false });
   await p.goto('/signin');
 
-  await p.getByRole('button', { name: 'Forgot password?' }).click();
-  await expect(p.getByRole('heading', { name: 'Reset your password' })).toBeVisible();
   await p.getByLabel('Email').fill('ada@example.com');
+  await p.getByRole('link', { name: 'Forgot password?' }).click();
+  await expect(p.getByRole('heading', { name: 'Reset your password' })).toBeVisible();
+  await expect(p.getByLabel('Email')).toHaveValue('ada@example.com');
   await p.getByRole('button', { name: 'Send reset link' }).click();
-  await expect(p.getByRole('status').first()).toContainText('a link to reset the password is on its way');
+  await expect(p.getByRole('status')).toContainText('a link to reset the password is on its way');
+  await p.getByRole('link', { name: 'Back to sign in' }).click();
+  await expect(p.getByRole('heading', { name: 'Sign in' })).toBeVisible();
+  await expect(p.getByLabel('Email')).toHaveValue('ada@example.com');
+});
 
-  await p.getByRole('button', { name: 'Back to sign in' }).click();
-  await p.getByRole('button', { name: 'Create an account' }).click();
+test('new readers can create an email account from the welcome page', async ({ page: p }) => {
+  await setup(p, { signedIn: false, newDevice: true, fresh: true, unaccepted: true });
+  await p.goto('/');
+  await p.getByRole('link', { name: 'Create account' }).click();
+  await expect(p).toHaveURL(/mode=signup/);
   await expect(p.getByRole('heading', { name: 'Create your account' })).toBeVisible();
   await p.getByLabel('Your name').fill('Ada Lovelace');
   await p.getByLabel('Email').fill('ada@example.com');
-  await p.getByLabel('Password', { exact: true }).fill('analytical');
-  await p.getByRole('button', { name: 'Create account' }).click();
+  const password = p.getByLabel('Password', { exact: true });
+  const submit = p.getByRole('button', { name: 'Create account' });
+  for (const invalid of ['Ada!', 'analytical!', 'Analytical', 'Analytical ']) {
+    await password.fill(invalid);
+    await submit.click();
+    await expect(p.getByRole('alert')).toContainText('including an uppercase letter and a special character');
+  }
+  await password.fill('Analytical!');
+  await submit.click();
 
+  await p.getByLabel('I accept the Terms of Use.').check();
+  await p.getByRole('button', { name: 'Accept and continue' }).click();
+  await p.getByRole('button', { name: 'Skip for now' }).click();
+  await expect(p.getByRole('heading', { name: 'Latest stories' })).toBeVisible();
   await expect(p.getByRole('button', { name: 'Your account' })).toBeVisible();
   await openAccountMenu(p, 'Profile');
   await expect(p.locator('.profile-name')).toHaveText('Ada Lovelace');
@@ -212,7 +295,7 @@ test('account pages ask signed-out readers to sign in, then show the page', asyn
 test('a shared "For you" link asks signed-out readers to sign in', async ({ page: p }) => {
   await setup(p, { signedIn: false });
   await p.goto('/?view=foryou');
-  await expect(p.getByText('Sign in to get a feed for the technologies you use.')).toBeVisible();
+  await expect(p.getByText('Sign in to follow the technologies you use.')).toBeVisible();
 });
 
 test('signing out from the account menu hides the account features', async ({ page: p }) => {
@@ -228,6 +311,7 @@ test('signing out from the account menu hides the account features', async ({ pa
 test('save a story, see it on the Saved page, then remove it', async ({ page: p }) => {
   const be = await setup(p, { signedIn: true });
   await p.goto('/');
+  await p.getByRole('link', { name: 'Story number 1' }).click();
   const card = p.getByRole('article', { name: 'Story number 1' });
   await card.getByRole('button', { name: 'Save' }).click();
   await expect(card.getByRole('button', { name: 'Saved' })).toHaveAttribute('aria-pressed', 'true');
@@ -246,6 +330,28 @@ test('save a story, see it on the Saved page, then remove it', async ({ page: p 
   await expect.poll(() => be.saved).toEqual([]);
 });
 
+test('a reader can find the original publisher, Save and Try it in the reader', async ({ page: p }) => {
+  await setup(p, { signedIn: true });
+  await p.goto('/?category=dev');
+  await p.getByRole('link', { name: 'Story number 1' }).click();
+  const article = p.getByRole('article', { name: 'Story number 1' });
+  const publisher = article.getByRole('link', { name: 'Read on GitHub Blog' });
+  await expect(publisher).toBeInViewport();
+  await expect(publisher).toHaveAttribute('href', story(1).primaryUrl);
+  const save = article.getByRole('button', { name: 'Save', exact: true });
+  await expect(save).toBeInViewport();
+  await save.click();
+  await expect(article.getByRole('button', { name: 'Saved' })).toHaveAttribute('aria-pressed', 'true');
+  const tryIt = article.getByRole('button', { name: 'Try it' });
+  await expect(tryIt).toBeInViewport();
+  await tryIt.click();
+  await expect(p.getByRole('dialog', { name: 'Try it' })).toBeVisible();
+  await p.keyboard.press('Escape');
+  await p.getByRole('link', { name: 'Back to feed' }).click();
+  await expect(p).toHaveURL(/\?category=dev$/);
+  await expect(p.getByRole('link', { name: 'Story number 1' })).toBeVisible();
+});
+
 test('old ?view=saved links open the Saved page', async ({ page: p }) => {
   await setup(p, { signedIn: true });
   await p.goto('/?view=saved');
@@ -255,19 +361,19 @@ test('old ?view=saved links open the Saved page', async ({ page: p }) => {
 
 // ---------- Reading history ----------
 
-test('stories read on an earlier visit are hidden from the feed, unless saved', async ({ page: p }) => {
+test('previously read stories stay in the browse feed with read markers', async ({ page: p }) => {
   await setup(p, { signedIn: true, history: [entry(story(1), 2), entry(story(2), 3)], saved: [story(2).id] });
   await p.goto('/');
   await expect(p.getByRole('heading', { name: 'Story number 3' })).toBeVisible();
-  await expect(p.getByRole('heading', { name: 'Story number 2' })).toBeAttached(); // read, but saved
-  await expect(p.getByRole('heading', { name: 'Story number 1' })).toHaveCount(0); // read: hidden
-  await expect(p.getByText('1 story you already read is in your')).toBeAttached();
+  await expect(p.getByRole('article', { name: 'Story number 2' }).getByText('Read', { exact: true })).toBeVisible();
+  await expect(p.getByRole('article', { name: 'Story number 1' }).getByText('Read', { exact: true })).toBeVisible();
 });
 
 test('a card read for a few seconds goes into History; Watch counts as watched', async ({ page: p }) => {
   await p.clock.install();
   const be = await setup(p, { signedIn: true });
   await p.goto('/');
+  await p.getByRole('link', { name: 'Story number 1' }).click();
   await expect(p.getByRole('heading', { name: 'Story number 1' })).toBeVisible();
 
   await p.clock.runFor(5000);
@@ -277,7 +383,6 @@ test('a card read for a few seconds goes into History; Watch counts as watched',
   await expect
     .poll(() => be.calls.some((c) => c.method === 'PUT' && c.path === `/me/history/${story(1).id}` && (c.body as { watched: boolean }).watched))
     .toBe(true);
-  // Read during this visit: it stays on screen until the next one.
   await p.keyboard.press('Escape');
   await expect(p.getByRole('heading', { name: 'Story number 1' })).toBeVisible();
 });
@@ -330,9 +435,9 @@ test('Profile shows the account, activity counts and settings', async ({ page: p
 test('"For you": pick a stack on the Profile page, then see only stories in it', async ({ page: p }) => {
   const be = await setup(p, { signedIn: true });
   await p.goto('/?view=foryou');
-  await expect(p.getByText('Pick the technologies you use')).toBeVisible();
+  await expect(p.getByText('Choose the technologies you want to follow.')).toBeVisible();
 
-  await p.getByRole('link', { name: 'Choose your stack' }).click();
+  await p.getByRole('link', { name: 'Edit your stack' }).click();
   await expect(p).toHaveURL(/\/profile#stack$/);
   const section = p.getByRole('region', { name: 'My stack' });
   await section.getByRole('button', { name: 'vite' }).click();

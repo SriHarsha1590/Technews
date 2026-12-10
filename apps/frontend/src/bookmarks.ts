@@ -5,20 +5,20 @@ import { fetchSavedIds, saveStory, unsaveStory } from './api';
 import { navigate, signInHref } from './router';
 
 /** Ids of every story the reader saved. */
-export function useSavedIds() {
+export function useSavedIds(active = true) {
   const { user, token } = useAuth();
   return useQuery({
     queryKey: ['saved-ids', user?.uid],
     queryFn: async () => new Set(await fetchSavedIds(await token())),
-    enabled: Boolean(user),
+    enabled: Boolean(user) && active,
   });
 }
 
-export function useBookmarks() {
+export function useBookmarks(accountReady = true) {
   const { enabled, user, token } = useAuth();
   const qc = useQueryClient();
   const key = ['saved-ids', user?.uid];
-  const ids = useSavedIds();
+  const ids = useSavedIds(accountReady);
 
   const toggle = useMutation({
     mutationFn: async ({ id, save }: { id: string; save: boolean }) => {
@@ -48,7 +48,10 @@ export function useBookmarks() {
     const saved = ids.data?.has(id) ?? false;
     return {
       saved,
-      toggle: () => (user ? toggle.mutate({ id, save: !saved }) : navigate(signInHref())),
+      toggle: () => {
+        if (!user || !accountReady) navigate(signInHref());
+        else toggle.mutate({ id, save: !saved });
+      },
     };
   };
 }

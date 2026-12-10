@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Me } from '@technews/shared';
 import { useAuth } from '../auth';
-import { fetchMe, fetchPopularTags, putDigest, putStack } from '../api';
-import { disablePush, enablePush } from '../push';
+import { completeOnboarding, fetchMe, fetchPopularTags, putDigest, putStack } from '../api';
+import { deviceHasPush, disablePush, enablePush, pushSupported } from '../push';
 
 const HOURS = Array.from({ length: 24 }, (_, h) => ({
   value: h,
@@ -17,7 +17,7 @@ function useMe() {
 }
 
 /** My stack: the technologies "For you" follows. */
-export function StackSettings() {
+export function StackSettings({ onContinue }: { onContinue?: (pickedTopics: boolean) => void }) {
   const { user, token } = useAuth();
   const qc = useQueryClient();
   const me = useMe();
@@ -37,11 +37,19 @@ export function StackSettings() {
   }, [me.data]);
 
   const save = useMutation({
-    mutationFn: async () => putStack(await token(), stack),
-    onSuccess: ({ data }) => {
-      qc.setQueryData<Me>(['me', user?.uid], (m) => (m ? { ...m, stack: data.stack } : m));
+    mutationFn: async (skip: boolean) => {
+      const authToken = await token();
+      if (onContinue) {
+        const account = await completeOnboarding(authToken, skip ? undefined : stack);
+        return { stack: account.stack, account };
+      }
+      return { stack: (await putStack(authToken, stack)).data.stack };
+    },
+    onSuccess: ({ account, stack }, skip) => {
+      qc.setQueryData<Me>(['me', user?.uid], (m) => account ?? (m && { ...m, stack }));
       void qc.invalidateQueries({ queryKey: ['foryou'] });
-      setNote('Saved. "For you" now follows these.');
+      if (onContinue) onContinue(!skip && stack.length > 0);
+      else setNote('Saved. “For You” now follows these.');
     },
     onError: (e: Error) => setNote(e.message),
   });
@@ -82,9 +90,12 @@ export function StackSettings() {
           Add
         </button>
       </div>
-      <button type="button" className="primary" onClick={() => save.mutate()} disabled={save.isPending || !me.data || stack.length > 20}>
-        {save.isPending ? 'Saving…' : 'Save my stack'}
-      </button>
+      <div className="settings-actions">
+        <button type="button" className="primary" onClick={() => save.mutate(false)} disabled={save.isPending || !me.data || stack.length > 20 || Boolean(onContinue && !stack.length)}>
+          {save.isPending ? 'Saving…' : onContinue ? 'Save and continue' : 'Save my stack'}
+        </button>
+        {onContinue && <button type="button" className="text-button" disabled={save.isPending || !me.data} onClick={() => save.mutate(true)}>Skip for now</button>}
+      </div>
       {stack.length > 20 && <p className="hint">Pick up to 20.</p>}
       <p className="status" role="status">{note}</p>
     </section>
@@ -97,23 +108,44 @@ export function DigestSettings() {
   const qc = useQueryClient();
   const me = useMe();
   const [note, setNote] = useState('');
+  const supported = pushSupported();
+  const device = useQuery({
+    queryKey: ['digest-device', user?.uid],
+    queryFn: async () => deviceHasPush(await token()),
+    enabled: Boolean(user && supported),
+    refetchOnWindowFocus: true,
+  });
 
   const save = useMutation({
     mutationFn: async (next: Me['digest']) => {
       const t = await token();
-      const turningOn = next.enabled && !me.data?.digest.enabled;
-      if (turningOn) await enablePush(t); // asks the browser for permission first
-      if (!next.enabled && me.data?.digest.enabled) await disablePush(t);
       return (await putDigest(t, next)).data;
     },
     onSuccess: (digest) => {
       qc.setQueryData<Me>(['me', user?.uid], (m) => (m ? { ...m, digest } : m));
-      setNote(digest.enabled ? `Daily digest on, at ${HOURS[digest.hour].label} your time.` : 'Daily digest off.');
+      setNote(digest.enabled ? `Daily digest on, at ${HOURS[digest.hour].label} (${digest.timeZone}).` : 'Daily digest off.');
     },
     onError: (e: Error) => setNote(e.message),
   });
 
+  const changeDevice = useMutation({
+    mutationFn: async (enabled: boolean) => {
+      if (enabled) await enablePush(token);
+      else await disablePush(await token());
+    },
+    onSuccess: (_data, enabled) => {
+      qc.setQueryData(['digest-device', user?.uid], enabled);
+      setNote(enabled ? 'Notifications enabled on this device.' : 'Notifications disabled on this device.');
+    },
+    onError: (error: Error) => setNote(error.message),
+  });
+
   const digest = me.data?.digest;
+  const busy = save.isPending || changeDevice.isPending;
+  const setSchedule = (next: Me['digest']) => {
+    setNote('');
+    save.mutate(next);
+  };
   return (
     <section className="settings-section settings" aria-labelledby="digest-title">
       <h3 id="digest-title">Daily digest</h3>
@@ -122,8 +154,8 @@ export function DigestSettings() {
         <input
           type="checkbox"
           checked={digest?.enabled ?? false}
-          disabled={!digest || save.isPending}
-          onChange={(e) => digest && save.mutate({ ...digest, enabled: e.target.checked, timeZone: localZone() })}
+          disabled={!digest || busy}
+          onChange={(e) => digest && setSchedule({ ...digest, enabled: e.target.checked, timeZone: digest.timeZone === 'UTC' && !digest.enabled ? localZone() : digest.timeZone })}
         />
         Send me a daily digest
       </label>
@@ -131,13 +163,22 @@ export function DigestSettings() {
       <select
         id="digest-hour"
         value={digest?.hour ?? 8}
-        disabled={!digest || save.isPending}
-        onChange={(e) => digest && save.mutate({ ...digest, hour: Number(e.target.value), timeZone: localZone() })}
+        disabled={!digest || busy}
+        onChange={(e) => digest && setSchedule({ ...digest, hour: Number(e.target.value) })}
       >
         {HOURS.map((h) => (
           <option key={h.value} value={h.value}>{h.label}</option>
         ))}
       </select>
+      {digest && <p className="hint">Schedule time zone: {digest.timeZone}</p>}
+      {digest && digest.timeZone !== localZone() && <button className="text-button" type="button" disabled={busy} onClick={() => setSchedule({ ...digest, timeZone: localZone() })}>Use this device’s time zone</button>}
+      <div className="device-setting">
+        <div><strong>This device</strong><p className="hint">{!supported ? 'Browser notifications are unavailable.' : device.isPending ? 'Checking…' : device.isError ? 'Could not check device status.' : device.data ? (digest?.enabled ? 'Enabled' : 'Enabled · digest is off') : 'Disabled'}</p></div>
+        {supported && <button type="button" className="secondary" disabled={busy || device.isPending} onClick={() => {
+          setNote('');
+          changeDevice.mutate(!device.data);
+        }}>{device.data ? 'Disable on this device' : 'Enable on this device'}</button>}
+      </div>
       <p className="status" role="status">{note}</p>
     </section>
   );

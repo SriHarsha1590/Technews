@@ -2,11 +2,13 @@ import { useQueryClient } from '@tanstack/react-query';
 // Sign-in state for the whole app. Firebase is loaded only when it's configured, as a separate chunk,
 // so readers who never sign in don't download it.
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { disablePush } from './push';
 
 export interface AuthUser {
   uid: string;
   name: string;
   email: string | null;
+  emailVerified: boolean;
   photoUrl: string | null;
   provider: 'google' | 'password';
   createdAt: string | null; // when the account was made, from Firebase
@@ -20,6 +22,7 @@ interface AuthState {
   signInWithEmail: (email: string, password: string) => Promise<void>;
   signUpWithEmail: (name: string, email: string, password: string) => Promise<void>;
   resetPassword: (email: string) => Promise<void>;
+  sendVerification: () => Promise<void>;
   signOut: () => Promise<void>;
   token: () => Promise<string>; // fresh Firebase ID token for API calls
 }
@@ -49,6 +52,7 @@ function toAuthUser(u: FirebaseUser, name = u.displayName): AuthUser {
     uid: u.uid,
     name: name || u.email?.split('@')[0] || 'Reader',
     email: u.email,
+    emailVerified: u.emailVerified,
     photoUrl: u.photoURL,
     provider: u.providerData.some((p) => p.providerId === 'google.com') ? 'google' : 'password',
     createdAt: u.metadata.creationTime ? new Date(u.metadata.creationTime).toISOString() : null,
@@ -57,6 +61,9 @@ function toAuthUser(u: FirebaseUser, name = u.displayName): AuthUser {
 
 /** A sign-in failure in words a reader can act on. */
 export class SignInError extends Error {}
+
+export const PASSWORD_REQUIREMENTS = 'Use at least 8 characters, including an uppercase letter and a special character such as !, @, or #.';
+const PASSWORD_SYMBOLS = '^$*.[]{}()?"!@#%&/\\,><\':;|_~`-'; // Characters recognized by Firebase password policies.
 
 // Firebase errors carry a code like "auth/wrong-password".
 const NO_MATCH = "That email and password don't match. Try again, or reset your password.";
@@ -67,11 +74,12 @@ const MESSAGES: Record<string, string> = {
   'auth/invalid-email': 'Enter a valid email address.',
   'auth/missing-email': 'Enter your email address.',
   'auth/email-already-in-use': 'An account with this email already exists. Sign in instead.',
-  'auth/weak-password': 'Use at least 8 characters for your password.',
+  'auth/weak-password': PASSWORD_REQUIREMENTS,
+  'auth/password-does-not-meet-requirements': PASSWORD_REQUIREMENTS,
   'auth/too-many-requests': 'Too many attempts. Wait a few minutes and try again.',
   'auth/network-request-failed': "Can't reach the sign-in service. Check your connection and try again.",
   'auth/popup-blocked': 'Your browser blocked the sign-in window. Allow pop-ups for this site and try again.',
-  'auth/operation-not-allowed': "Email sign-in isn't turned on for this app yet. Continue with Google instead.",
+  'auth/operation-not-allowed': 'Email accounts are currently unavailable. You can continue with Google or browse as a guest.',
   'auth/account-exists-with-different-credential': 'This email already uses a different sign-in method. Try Continue with Google.',
   'auth/unauthorized-domain': "Sign-in isn't allowed on this address yet. The site owner needs to add it in Firebase.",
 };
@@ -89,19 +97,22 @@ async function friendly(run: () => Promise<unknown>): Promise<void> {
 }
 
 function testUser(name: string, email: string, provider: AuthUser['provider']): AuthUser {
-  return { uid: 'test-user', name, email, photoUrl: null, provider, createdAt: '2026-01-15T00:00:00.000Z' };
+  return { uid: 'test-user', name, email, emailVerified: provider === 'google', photoUrl: null, provider, createdAt: '2026-01-15T00:00:00.000Z' };
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
   const [user, setUser] = useState<AuthUser | null>(testAuth?.user ? testUser(testAuth.user.name, 'reader@example.com', 'google') : null);
   const [ready, setReady] = useState(Boolean(testAuth) || !firebaseConfigured);
+  const [setupFailed, setSetupFailed] = useState(false);
   const [fb, setFb] = useState<Awaited<ReturnType<typeof loadFirebase>> | null>(null);
 
   useEffect(() => {
     if (testAuth || !firebaseConfigured) return;
+    let cancelled = false;
     let unsubscribe = () => {};
     loadFirebase().then((loaded) => {
+      if (cancelled) return;
       setFb(loaded);
       unsubscribe = loaded.lib.onAuthStateChanged(loaded.auth, (u) => {
         void queryClient.cancelQueries();
@@ -109,9 +120,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setUser(u ? toAuthUser(u) : null);
         setReady(true);
       });
+    }).catch(() => {
+      if (!cancelled) {
+        setSetupFailed(true);
+        setReady(true);
+      }
     });
-    return () => unsubscribe();
-  }, []);
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, [queryClient]);
 
   const signInWithGoogle = useCallback(async () => {
     if (testAuth) return setUser(testUser('Test Reader', 'reader@example.com', 'google'));
@@ -129,29 +148,47 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [fb]);
 
   const signUpWithEmail = useCallback(async (name: string, email: string, password: string) => {
+    if (!name.trim()) throw new SignInError('Enter your name.');
+    if (password.length < 8 || !/[A-Z]/.test(password) || !Array.from(password).some((character) => PASSWORD_SYMBOLS.includes(character))) {
+      throw new SignInError(PASSWORD_REQUIREMENTS);
+    }
     if (testAuth) return setUser(testUser(name, email, 'password'));
     if (!fb) return;
     await friendly(async () => {
       const { user: created } = await fb.lib.createUserWithEmailAndPassword(fb.auth, email.trim(), password);
       await fb.lib.updateProfile(created, { displayName: name.trim() });
       setUser(toAuthUser(created, name.trim())); // the sign-in event fired before the name was set
+      // Account creation has already succeeded. Readers can resend from Profile if delivery fails.
+      void fb.lib.sendEmailVerification(created).catch(() => {});
     });
+  }, [fb]);
+
+  const sendVerification = useCallback(async () => {
+    if (testAuth) return;
+    const current = fb?.auth.currentUser;
+    if (!fb || !current) throw new SignInError('Sign in to send a verification email.');
+    await friendly(() => fb.lib.sendEmailVerification(current));
   }, [fb]);
 
   const resetPassword = useCallback(async (email: string) => {
     if (testAuth || !fb) return;
-    await friendly(() => fb.lib.sendPasswordResetEmail(fb.auth, email.trim()));
+    await friendly(async () => {
+      try {
+        await fb.lib.sendPasswordResetEmail(fb.auth, email.trim());
+      } catch (err) {
+        if ((err as { code?: string }).code !== 'auth/user-not-found') throw err;
+      }
+    });
   }, [fb]);
 
   const signOut = useCallback(async () => {
     // Remove this browser's notification subscription before another account uses it.
     if (fb?.auth.currentUser) {
-      const { disablePush } = await import('./push');
       try { await disablePush(await fb.auth.currentUser.getIdToken()); }
       catch {
         // Stop local delivery even when the server is temporarily unavailable.
         const sub = await (await navigator.serviceWorker?.getRegistration())?.pushManager.getSubscription();
-        await sub?.unsubscribe();
+        await sub?.unsubscribe().catch(() => {});
       }
     }
     void queryClient.cancelQueries();
@@ -169,17 +206,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo(
     () => ({
-      enabled: Boolean(testAuth) || firebaseConfigured,
+      enabled: Boolean(testAuth) || (firebaseConfigured && !setupFailed),
       ready,
       user,
       signInWithGoogle,
       signInWithEmail,
       signUpWithEmail,
       resetPassword,
+      sendVerification,
       signOut,
       token,
     }),
-    [ready, user, signInWithGoogle, signInWithEmail, signUpWithEmail, resetPassword, signOut, token],
+    [ready, setupFailed, user, signInWithGoogle, signInWithEmail, signUpWithEmail, resetPassword, sendVerification, signOut, token],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

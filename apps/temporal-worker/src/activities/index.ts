@@ -1,4 +1,4 @@
-export * from './ingest';
+export { ingestSource, listSources, type IngestResult } from './ingest';
 export * from './summarize';
 export * from './feeds';
 export * from './trylinks';

@@ -2,6 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
+import { DEFAULT_DIGEST, TERMS_VERSION } from '@technews/shared';
 import { createApp, type Deps } from './app';
 import { AuthError } from './auth';
 
@@ -13,10 +14,15 @@ const refresher = {
   async start() { return { state: 'running' as const, startedAt: null, finishedAt: null }; },
   async status() { return { state: 'idle' as const, startedAt: null, finishedAt: null }; },
 };
+const me: Deps['users']['me'] = async (uid) => ({
+  uid, stack: [], digest: DEFAULT_DIGEST, termsAcceptance: { version: TERMS_VERSION, acceptedAt: '2026-12-10T00:00:00.000Z' }, onboardingCompleted: true,
+});
 
 async function withApp(extra: Partial<Deps>, run: (base: string) => Promise<void>) {
   const server = createApp({
-    feeds: { currentVersion: async () => 1 } as any, stories: {} as any, users: {} as any, verify, assist: {} as any,
+    feeds: { currentVersion: async () => 1 } as any, stories: {} as any,
+    users: { me } as Deps['users'],
+    verify, assist: {} as any,
     refresher: refresher as any, webOrigins: [], vapidPublicKey: '', ...extra,
   }).listen(0);
   await new Promise((r) => server.once('listening', r));
@@ -40,11 +46,26 @@ test('admin dashboard requires an explicitly allowlisted authenticated user', as
   });
 });
 
-test('starting a refresh needs a valid sign-in; checking its status stays public', async () => {
+test('publisher health failure leaves the other administrator controls available', async () => {
+  await withApp({
+    refreshAdminUids: ['ann'],
+    stories: { ping: async () => true } as Deps['stories'],
+    feeds: { currentVersion: async () => 1, ping: async () => true, ids: async () => [] },
+    publisherHealth: async () => { throw new Error('Database temporarily unavailable'); },
+  }, async (base) => {
+    const response = await fetch(`${base}/me/admin`, { headers: { Authorization: 'Bearer good-ann' } });
+    assert.equal(response.status, 200);
+    const { data } = await response.json();
+    assert.equal(data.redis, true);
+    assert.equal(data.publishers, null);
+  });
+});
+
+test('an empty admin list disables manual refresh; checking its status stays public', async () => {
   await withApp({}, async (base) => {
     assert.equal((await post(base)).status, 401);
     assert.equal((await post(base, { Authorization: 'Bearer nope' })).status, 401);
-    assert.equal((await post(base, { Authorization: 'Bearer good-ann' })).status, 202);
+    assert.equal((await post(base, { Authorization: 'Bearer good-ann' })).status, 403);
     assert.equal((await fetch(`${base}/refresh`)).status, 200);
   });
 });
@@ -104,5 +125,18 @@ test('metrics expose request and rate-limit counters without request data', asyn
     assert.match(output, /technews_api_rate_limit_total\{scope="global"\} 1/);
     assert.match(output, /technews_api_requests_total\{method="GET",status="429"\} 1/);
     assert.doesNotMatch(output, /1\.1\.1\.1/);
+  });
+});
+
+test('publisher metrics report a failed fetch and clear after recovery', async () => {
+  let failedScheduledChecks = 3;
+  await withApp({
+    publisherHealth: async () => [{
+      id: 'alpha', name: 'Alpha', lastSuccessAt: null, lastFailureAt: null, lastNewArticleAt: null, failedScheduledChecks,
+    }],
+  }, async (base) => {
+    assert.match(await (await fetch(`${base}/metrics`)).text(), /technews_publisher_failed_scheduled_checks\{publisher="alpha"\} 3/);
+    failedScheduledChecks = 0;
+    assert.match(await (await fetch(`${base}/metrics`)).text(), /technews_publisher_failed_scheduled_checks\{publisher="alpha"\} 0/);
   });
 });

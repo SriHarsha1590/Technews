@@ -1,6 +1,6 @@
 import { InstallApp } from './ReaderPages';
 import { useEffect } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { useAuth, type AuthUser } from '../auth';
 import { fetchStats } from '../api';
 import { Link, navigate } from '../router';
@@ -8,11 +8,14 @@ import { Avatar } from './AccountMenu';
 import { DigestSettings, StackSettings } from './AccountSettings';
 import { Icon } from './Icon';
 import { PageHeader } from './StoryRow';
+import { AppearanceSettings } from '../appearance';
+import { LegalLinks } from './AccessPages';
 
 /** Who's signed in, what they've read, watched and saved, and their settings. */
 export function ProfilePage({ user }: { user: AuthUser }) {
-  const { token, signOut } = useAuth();
+  const { token, signOut, sendVerification } = useAuth();
   const stats = useQuery({ queryKey: ['stats', user.uid], queryFn: async () => fetchStats(await token()) });
+  const verification = useMutation({ mutationFn: sendVerification });
 
   // "Choose your stack" links to /profile#stack.
   useEffect(() => {
@@ -46,13 +49,23 @@ export function ProfilePage({ user }: { user: AuthUser }) {
 
       <StackSettings />
       <DigestSettings />
+      <AppearanceSettings />
       <InstallApp />
 
       <section className="settings-section" aria-labelledby="account-title">
         <h3 id="account-title">Account</h3>
+        {user.provider === 'password' && user.email && !user.emailVerified && <div>
+          <p>Verify your email using the link we sent when you signed up.</p>
+          <button type="button" className="secondary" disabled={verification.isPending} onClick={() => verification.mutate()}>
+            Send verification email
+          </button>
+          {verification.isSuccess && <p role="status">Check your inbox for the verification link.</p>}
+          {verification.isError && <p role="alert">{verification.error.message}</p>}
+        </div>}
         <button type="button" className="secondary with-icon" onClick={() => void signOut().then(() => navigate('/'))}>
           <Icon name="signout" />Sign out
         </button>
+        <LegalLinks />
       </section>
     </div>
   );

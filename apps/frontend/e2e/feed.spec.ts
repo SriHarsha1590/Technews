@@ -19,10 +19,19 @@ const story = (n: number, over: Partial<StoryCard> = {}): StoryCard => ({
   ...over,
 });
 
-const page = (data: StoryCard[], nextCursor: string | null = null): FeedResponse => ({
+const page = (data: StoryCard[], nextCursor: string | null = null, latestStoryAt: string | null = null): FeedResponse => ({
   data,
-  meta: { nextCursor, servedFrom: 'redis' },
+  meta: { nextCursor, servedFrom: 'redis', latestStoryAt },
 });
+
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('technews:guest', 'yes'));
+});
+
+async function openStory(p: Page, headline = /Story number 1/) {
+  await p.getByRole('link', { name: headline }).click();
+  return p.getByRole('region', { name: 'Article reader' });
+}
 
 async function mockFeed(p: Page, handler: (url: URL) => FeedResponse | { status: number }) {
   await p.route('**/api/v1/feed**', async (route: Route) => {
@@ -35,13 +44,75 @@ async function mockFeed(p: Page, handler: (url: URL) => FeedResponse | { status:
   });
 }
 
-test('shows a story card with a headline that opens the trusted source', async ({ page: p }) => {
-  await mockFeed(p, () => page([story(1)]));
+test('search suggestions offer a publisher and a keyboard-accessible story', async ({ page: p }) => {
+  const match = story(2, { title: 'Kubernetes release notes' });
+  await mockFeed(p, (url) => page(url.searchParams.get('q') === 'k8s' ? [match] : [story(1)]));
+  await p.route('**/api/v1/publishers', (route) => route.fulfill({ json: { data: ['K8s Weekly'] } }));
+  await p.route(`**/api/v1/stories/${match.id}`, (route) => route.fulfill({ json: { data: match } }));
+  await p.goto('/');
+  await p.getByRole('searchbox', { name: 'Search stories' }).fill('k8s');
+  const suggestions = p.getByRole('list', { name: 'Search suggestions' });
+  await expect(suggestions.getByRole('button', { name: 'Publisher: K8s Weekly' })).toBeVisible();
+  await suggestions.getByRole('link', { name: match.title }).press('Enter');
+  const headline = p.getByRole('heading', { name: match.title });
+  await expect(headline).toBeFocused();
+});
+
+test('an unsuccessful refresh keeps the last available stories and shows their update time', async ({ page: p }) => {
+  const mark = new Date().toISOString();
+  let unavailable = false;
+  await mockFeed(p, () => unavailable ? { status: 503 } : page([story(1)], null, mark));
+  await p.goto('/');
+  await expect(p.getByRole('link', { name: /Story number 1/ })).toBeVisible();
+  unavailable = true;
+  await p.getByRole('button', { name: 'Refresh stories' }).click();
+  const notice = p.getByRole('status').filter({ hasText: 'Showing the last available stories' });
+  await expect(notice.locator('time')).toHaveAttribute('datetime', mark);
+  await expect(p.getByRole('link', { name: /Story number 1/ })).toBeVisible();
+});
+
+test('returning from an article restores focus to the story link', async ({ page: p }) => {
+  const item = story(1);
+  await mockFeed(p, () => page([item]));
+  await p.route(`**/api/v1/stories/${item.id}`, (route) => route.fulfill({ json: { data: item } }));
+  await p.goto('/');
+  const link = p.getByRole('link', { name: item.title });
+  await link.press('Enter');
+  await expect(p.getByRole('heading', { name: item.title })).toBeFocused();
+  await p.getByRole('link', { name: 'Back to feed' }).press('Enter');
+  await expect(link).toBeFocused();
+});
+
+async function swipe(p: Page, startY: number, endY: number) {
+  const input = await p.context().newCDPSession(p);
+  const x = Math.round(p.viewportSize()!.width / 2);
+  try {
+    await input.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y: startY }] });
+    for (const fraction of [0.33, 0.66, 1]) {
+      await input.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: Math.round(startY + (endY - startY) * fraction) }] });
+    }
+    await input.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  } finally {
+    await input.detach();
+  }
+}
+
+test('the full news brief is readable in the feed with publisher attribution in the reader', async ({ page: p }) => {
+  const summary = 'The company released a developer toolkit that shows where software builds spend the most time. It adds a timeline of build steps and compares the latest run with an earlier one. Teams can use that comparison to spot slow tasks and confirm whether a change improved build time. The release also includes migration instructions and a sample project for teams evaluating the new tools.';
+  await mockFeed(p, () => page([story(1, { summary })]));
   await p.goto('/');
 
-  const card = p.getByRole('article', { name: 'Story number 1 ships something new' });
-  await expect(card).toBeVisible();
-  const link = card.getByRole('link', { name: 'Story number 1 ships something new' });
+  const brief = p.getByRole('article').getByText(summary, { exact: true });
+  await expect(brief).toBeVisible();
+  await expect(p.getByRole('article').getByText('AI-written brief')).toBeVisible();
+  expect(await brief.evaluate((element) => element.scrollHeight <= element.clientHeight)).toBe(true);
+  await expect(p).toHaveURL(/\/$/);
+  const reader = await openStory(p);
+  const card = reader.getByRole('article', { name: 'Story number 1 ships something new' });
+  const link = card.getByRole('link', { name: 'Read on GitHub Blog' });
+  await expect(card.getByText('AI-written brief')).toBeVisible();
+  await expect(card.getByText(summary, { exact: true })).toBeVisible();
+  await expect(card.getByRole('link', { name: 'Read original' })).toHaveCount(0);
   await expect(link).toHaveAttribute('href', 'https://example.com/story-1');
   await expect(link).toHaveAttribute('target', '_blank');
   await expect(link).toHaveAttribute('rel', /noopener/);
@@ -50,17 +121,23 @@ test('shows a story card with a headline that opens the trusted source', async (
   await expect(card.getByText('2h ago')).toBeVisible();
 });
 
-test('the card shows the author and the article image, and no tags', async ({ page: p }) => {
+test('reader shows an author, removes the repeated Community badge and collapses broken photos', async ({ page: p }) => {
   await p.route('https://images.example.com/**', (route) => route.fulfill({ status: 404 }));
-  await mockFeed(p, () => page([story(1, { imageUrl: 'https://images.example.com/hero.jpg' }), story(2, { author: null })]));
+  await mockFeed(p, () => page([story(1, {
+    imageUrl: 'https://images.example.com/hero.jpg',
+    primarySource: { name: 'DEV Community', url: 'https://example.com/story-1', trustTier: 'community' },
+  }), story(2, { author: null })]));
   await p.goto('/');
 
-  const first = p.getByRole('article', { name: 'Story number 1 ships something new' });
+  const reader = await openStory(p);
+  const first = reader.getByRole('article', { name: 'Story number 1 ships something new' });
   await expect(first.getByText('By Jane Doe')).toBeVisible();
-  await expect(first.locator('.card-image')).toBeVisible();
-  await expect(first.getByText('react')).toHaveCount(0); // tags are no longer shown
-  const second = p.getByRole('article', { name: 'Story number 2 ships something new' });
-  await expect(second.getByText('By GitHub Blog')).toBeAttached(); // no byline in the feed: the publication
+  await expect(first.getByText('DEV Community', { exact: true })).toBeVisible();
+  await expect(first.getByText('Community', { exact: true })).toHaveCount(0);
+  await expect(first.locator('img')).toHaveCount(0);
+  await reader.getByRole('button', { name: 'Next' }).click();
+  await expect(reader.getByRole('heading', { name: /Story number 2/ })).toBeVisible();
+  await expect(reader.getByText('By GitHub Blog')).toHaveCount(0);
 });
 
 test('the card fits the screen with nothing cut off on the right', async ({ page: p }) => {
@@ -69,7 +146,7 @@ test('the card fits the screen with nothing cut off on the right', async ({ page
   const card = p.getByRole('article').first();
   await expect(card).toBeVisible();
   const viewport = p.viewportSize()!;
-  for (const el of [card, card.getByText('2h ago'), card.getByRole('button', { name: 'Ask' })]) {
+  for (const el of [card, card.getByText('2h ago'), card.getByRole('link')]) {
     const box = (await el.boundingBox())!;
     expect(box.x + box.width).toBeLessThanOrEqual(viewport.width);
   }
@@ -84,10 +161,10 @@ test('long phone cards keep the main actions in view', async ({ page: p }) => {
     summary: 'This story explains a software release and how developers can use it. '.repeat(18),
   })]));
   await p.goto('/');
-  const card = p.getByRole('article').first();
+  const card = (await openStory(p)).getByRole('article');
   await expect(card).toBeVisible();
   const viewport = p.viewportSize()!;
-  for (const name of ['Try it', 'Watch', 'Ask']) {
+  for (const name of ['Try it', 'Watch', 'Ask about this story']) {
     const box = (await card.getByRole('button', { name, exact: true }).boundingBox())!;
     expect(box.y + box.height).toBeLessThanOrEqual(viewport.height);
   }
@@ -116,8 +193,8 @@ test('Try it works on every card: AI steps without links, then the source articl
     route.fulfill({ json: { data: { storyId: story(1).id, steps: ['Install the CLI from the official docs.', 'Run the first example.'] } } }),
   );
   await p.goto('/');
-  const card = p.getByRole('article').first();
-  for (const name of ['Try it', 'Watch', 'Ask']) await expect(card.getByRole('button', { name, exact: true })).toBeEnabled();
+  const card = (await openStory(p)).getByRole('article');
+  for (const name of ['Try it', 'Watch', 'Ask about this story']) await expect(card.getByRole('button', { name, exact: true })).toBeEnabled();
 
   await card.getByRole('button', { name: 'Try it' }).click();
   const sheet = p.getByRole('dialog', { name: 'Try it' });
@@ -143,6 +220,7 @@ test('Watch plays a short narrated explainer with captions and closes with Escap
     }),
   );
   await p.goto('/');
+  await openStory(p);
   await p.getByRole('button', { name: 'Watch' }).click();
 
   const sheet = p.getByRole('dialog', { name: 'Watch' });
@@ -165,7 +243,7 @@ test('Ask sends only the cards on screen and shows which ones the answer used', 
     await route.fulfill({ json: { data: { answer: 'Patch your routers.\n- Update today', storyIds: [story(2).id] } } });
   });
   await p.goto('/');
-  await p.getByRole('article', { name: 'A security patch for routers' }).getByRole('button', { name: 'Ask', exact: true }).click();
+  await (await openStory(p, /A security patch for routers/)).getByRole('button', { name: 'Ask about this story' }).click();
 
   const panel = p.getByRole('dialog', { name: 'Ask' });
   await expect(panel.getByText("Answers come from this week's news")).toBeVisible();
@@ -175,7 +253,7 @@ test('Ask sends only the cards on screen and shows which ones the answer used', 
 
   await expect(panel.getByText('Patch your routers.')).toBeVisible();
   await expect(panel.getByText('Update today')).toBeVisible(); // a lone "- " line renders as a sentence, not a list
-  expect(sent.storyIds).toEqual([story(1).id, story(2).id]);
+  expect(sent.storyIds).toEqual([story(2).id, story(1).id]);
   expect(sent.focusId).toBe(story(2).id);
   expect(sent.question).toBe('Do I need to patch anything?');
 
@@ -198,6 +276,7 @@ test('Try it opens the verified links, most direct first, and closes with Escape
   );
   await p.route('**/api/v1/stories/*/try-guide', (route) => route.fulfill({ json: { data: { storyId: story(1).id, steps: [] } } }));
   await p.goto('/');
+  await openStory(p, /OpenAI releases Astra 6/);
   await p.getByRole('button', { name: 'Try it' }).click();
 
   const sheet = p.getByRole('dialog', { name: 'Try it' });
@@ -228,13 +307,13 @@ test('loads the next page when scrolling near the end, then says all caught up',
   await p.goto('/');
   await expect(p.getByRole('heading', { name: /Story number 1/ })).toBeVisible();
 
-  await p.getByLabel('All stories').evaluate((el) => el.scrollTo({ top: el.scrollHeight }));
+  await p.getByLabel('Latest stories', { exact: true }).evaluate((el) => el.scrollTo({ top: el.scrollHeight }));
   await expect(p.getByRole('heading', { name: /Story number 4/ })).toBeAttached();
-  await expect(p.getByText("You're all caught up.")).toBeAttached();
-  expect(cursors).toEqual([null, 'page2']);
+  await expect(p.getByText('You’re all caught up.')).toBeAttached();
+  expect(cursors).toContain('page2');
 });
 
-test('switching category asks the API for that category and updates the URL', async ({ page: p }) => {
+test('switching category loads its stories and supports browser back', async ({ page: p }) => {
   await mockFeed(p, (url) =>
     url.searchParams.get('category') === 'ai'
       ? page([story(7, { title: 'A new open model for coding', category: 'ai' })])
@@ -246,12 +325,39 @@ test('switching category asks the API for that category and updates the URL', as
   await expect(p.getByRole('heading', { name: 'A new open model for coding' })).toBeVisible();
   await expect(p.getByRole('button', { name: 'AI', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(p).toHaveURL(/\?category=ai$/);
+
+  await p.goBack();
+  await expect(p.getByRole('heading', { name: 'Latest stories' })).toBeVisible();
+  await expect(p.getByRole('link', { name: /Story number 1/ })).toBeVisible();
+});
+
+test('a guest can search, filter by publisher and return to the same results', async ({ page: p }) => {
+  const match = story(42, { title: 'A new Rust profiler' });
+  await p.route('**/api/v1/publishers', (route) => route.fulfill({ json: { data: ['Ars Technica', 'GitHub Blog'] } }));
+  await mockFeed(p, (url) => {
+    if (!url.searchParams.get('q')) return page([story(1)]);
+    return page(url.searchParams.get('category') === 'dev' && url.searchParams.get('publisher') === 'Ars Technica' ? [match] : []);
+  });
+  await p.goto('/?category=dev');
+  await expect(p.getByRole('link', { name: /Story number 1/ })).toBeVisible();
+  await p.getByRole('searchbox', { name: 'Search stories' }).fill('Rust');
+  await p.getByLabel('Publisher', { exact: true }).selectOption('Ars Technica');
+  await p.getByRole('button', { name: 'Search', exact: true }).click();
+  const destination = new URL(p.url());
+  expect(destination.searchParams.get('q')).toBe('Rust');
+  expect(destination.searchParams.get('publisher')).toBe('Ars Technica');
+  const reader = await openStory(p, /A new Rust profiler/);
+  await expect(reader.getByRole('heading', { name: 'A new Rust profiler' })).toBeVisible();
+  await reader.getByRole('link', { name: 'Back to feed' }).click();
+  await expect(p).toHaveURL(destination.href);
+  await expect(p.getByRole('searchbox', { name: 'Search stories' })).toHaveValue('Rust');
+  await expect(p.getByRole('link', { name: 'A new Rust profiler' })).toBeVisible();
 });
 
 test('reader refresh loads published stories without starting the pipeline', async ({ page: p }) => {
-  let newerPublished = false;
+  let published = 1;
   let pipelineCalls = 0;
-  await mockFeed(p, () => page(newerPublished ? [story(2), story(1)] : [story(1)]));
+  await mockFeed(p, () => page([story(published)]));
   await p.route('**/api/v1/refresh', (route) => {
     pipelineCalls++;
     return route.fulfill({ status: 500 });
@@ -259,14 +365,103 @@ test('reader refresh loads published stories without starting the pipeline', asy
   await p.goto('/');
   await expect(p.getByRole('heading', { name: /Story number 1/ })).toBeVisible();
 
-  newerPublished = true;
-  await p.getByRole('button', { name: 'Refresh stories' }).click();
+  published = 2;
+  await p.keyboard.press('r');
   await expect(p.getByRole('heading', { name: /Story number 2/ })).toBeVisible();
   await expect(p.getByText('Latest stories loaded.')).toBeVisible();
 
   await p.getByRole('button', { name: 'Refresh stories' }).click();
-  await expect(p.getByText("You're up to date.")).toBeVisible();
+  await expect(p.getByText('You’re up to date.')).toBeVisible();
+  published = 3;
+  await p.reload();
+  await expect(p.getByRole('heading', { name: /Story number 3/ })).toBeVisible();
   expect(pipelineCalls).toBe(0);
+});
+
+test('phone gestures refresh the feed and move between articles', async ({ page: p }, info) => {
+  test.skip(info.project.name !== 'mobile', 'Uses a touch device');
+  let updated = false;
+  await mockFeed(p, () => page(updated ? [story(3), story(2)] : [story(1), story(2)]));
+  await p.goto('/');
+  await expect(p.getByRole('heading', { name: /Story number 1/ })).toBeVisible();
+  updated = true;
+  await swipe(p, 180, 325);
+  await expect(p.getByRole('heading', { name: /Story number 3/ })).toBeVisible();
+  await openStory(p, /Story number 3/);
+  await swipe(p, 440, 286);
+  await expect(p.getByRole('heading', { name: /Story number 2/ })).toBeVisible();
+  await swipe(p, 260, 420);
+  await expect(p.getByRole('heading', { name: /Story number 3/ })).toBeVisible();
+});
+
+test('article shortcuts preserve the browse category and scroll position', async ({ page: p }) => {
+  await mockFeed(p, () => page(Array.from({ length: 22 }, (_, n) => story(n + 1))));
+  await p.goto('/?category=dev');
+  const feed = p.getByLabel('Dev stories', { exact: true });
+  const headline = p.getByRole('link', { name: /Story number 13 ships/ });
+  await headline.scrollIntoViewIfNeeded();
+  await headline.click();
+  const reader = p.getByRole('region', { name: 'Article reader' });
+  await reader.getByRole('heading', { name: /Story number 13 ships/ }).focus();
+  await p.keyboard.press('ArrowDown');
+  await expect(reader.getByRole('heading', { name: /Story number 14 ships/ })).toBeVisible();
+  await p.keyboard.press('ArrowUp');
+  await expect(reader.getByRole('heading', { name: /Story number 13 ships/ })).toBeVisible();
+  await reader.getByRole('link', { name: 'Back to feed' }).click();
+  await expect(p).toHaveURL(/\?category=dev$/);
+  await expect.poll(() => feed.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+  await expect(headline).toBeInViewport();
+});
+
+test('scheduled publications show a dismissible notice without interrupting the open story', async ({ page: p }) => {
+  await p.clock.install();
+  let phase = 0;
+  let calls = 0;
+  const first = '2026-12-10T04:00:00.000Z';
+  const second = '2026-12-10T04:05:00.000Z';
+  const third = '2026-12-10T04:10:00.000Z';
+  await mockFeed(p, () => {
+    calls++;
+    return phase === 0 ? page([story(1), story(2)], null, first)
+      : phase === 1 ? page([story(2), story(1)], null, first)
+      : phase === 2 ? page([story(3), story(2), story(1)], null, second)
+      : page([story(4), story(3), story(2), story(1)], null, third);
+  });
+  await p.goto('/?category=dev');
+  await openStory(p);
+  await expect.poll(() => calls).toBeGreaterThanOrEqual(2);
+  const notice = p.getByRole('button', { name: 'New stories available' });
+  const tick = async () => {
+    const before = calls;
+    await p.clock.fastForward(61_000);
+    await expect.poll(() => calls).toBeGreaterThan(before);
+  };
+
+  phase = 1;
+  await tick();
+  await expect(notice).toHaveCount(0);
+  phase = 2;
+  await tick();
+  await expect(notice).toBeVisible();
+  await expect(p.getByRole('heading', { name: /Story number 1 ships/ })).toBeVisible();
+  await p.getByRole('button', { name: 'Dismiss new stories notice' }).click();
+  await tick();
+  await expect(notice).toHaveCount(0);
+
+  phase = 3;
+  await tick();
+  await notice.click();
+  await expect(p).toHaveURL(/\?category=dev$/);
+  await expect(p.getByRole('heading', { name: /Story number 4 ships/ })).toBeVisible();
+});
+
+test('appearance selection is remembered on this device', async ({ page: p }) => {
+  await p.goto('/settings');
+  const theme = p.getByLabel('Color theme');
+  await theme.selectOption('dark');
+  await p.reload();
+  await expect(theme).toHaveValue('dark');
+  await expect(p.locator('html')).toHaveCSS('color-scheme', 'dark');
 });
 
 test('opening a shared link restores the category', async ({ page: p }) => {
@@ -292,8 +487,7 @@ test('a shared story uses its headline as the browser title', async ({ page: p }
 test('empty category explains when stories will appear', async ({ page: p }) => {
   await mockFeed(p, () => page([]));
   await p.goto('/?category=research');
-  await expect(p.getByText('No Research stories yet.')).toBeVisible();
-  await expect(p.getByText('The news pipeline checks sources every 5 minutes.')).toBeVisible();
+  await expect(p.getByText('No stories here yet. The news feed checks sources every five minutes.')).toBeVisible();
 });
 
 test('server error shows what happened and recovers with Try again', async ({ page: p }) => {

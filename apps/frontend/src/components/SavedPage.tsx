@@ -11,7 +11,7 @@ export function SavedPage({ user }: { user: AuthUser }) {
   const { token } = useAuth();
   const saveProps = useBookmarks();
   const savedIds = useSavedIds();
-  const { markRead } = useReadTracking();
+  const { markRead } = useReadTracking(true);
 
   const q = useInfiniteQuery({
     queryKey: ['saved', user.uid],
@@ -48,7 +48,7 @@ export function SavedPage({ user }: { user: AuthUser }) {
             <StoryRow
               key={s.id}
               story={s}
-              onRead={markRead && ((watched) => markRead(s, watched))}
+              onRead={markRead && ((watched) => markRead(s.id, watched))}
               remove={{ label: 'Remove', onClick: () => saveProps(s.id)?.toggle() }}
             />
           ))}

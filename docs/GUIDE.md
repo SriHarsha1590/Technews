@@ -1,7 +1,7 @@
 # Build guide: Milestone 2, the news pipeline
 
 This guide takes you from an empty machine to a running pipeline that collects tech news, groups the same
-event across sites, writes 80-150 word summaries with AI, and publishes ranked feeds. Every step says what to
+event across sites, writes 60–100 word summaries with AI, and publishes ranked feeds. Every step says what to
 do, what it does, and how to check it worked.
 
 ---
@@ -50,7 +50,7 @@ technews/
 ├── .env.example            settings template (copy to .env)
 ├── packages/shared/src/
 │   ├── types.ts            Source, Article, Story; categories; trust tiers
-│   ├── summary.ts          zod schema that enforces the 80-150 word rule
+│   ├── summary.ts          zod schema that enforces the 60–100 word rule
 │   └── feed.ts             ranking formula and Redis key names
 └── apps/temporal-worker/src/
     ├── config.ts           every setting in one place
@@ -129,7 +129,7 @@ npm run typecheck
 npm test
 ```
 
-**What's tested without any servers:** URL cleaning, headline grouping, page text extraction, the 80-150
+**What's tested without any servers:** URL cleaning, headline grouping, page text extraction, the 60–100
 word rule, the ranking formula, and how AI output is sorted into good / insufficient / invalid.
 All should pass before you go further.
 
@@ -196,7 +196,7 @@ This takes a few minutes the first time because AI calls are limited to 6 per mi
    it fetches the article page and extracts paragraphs. That text is used once and never stored.
 5. **`summarizeGroups`** (on the `llm` queue) sends 10 groups per call. Gemini returns title, summary, tags and
    category for each.
-6. **Validation:** every item is checked separately with zod. A summary outside 80-150 words is rejected and
+6. **Validation:** every item is checked separately with zod. A summary outside 60–100 words is rejected and
    that article is retried next run (max 3 attempts). If the AI says the text is too thin to summarize honestly,
    the article is marked `skipped` instead of being padded with guesses.
 7. **`saveStories`** writes the stories. This is a separate step on purpose: if saving fails, Temporal retries
@@ -217,7 +217,7 @@ docker compose exec mongo mongosh technews --quiet --eval '
     .sort({ score: -1 }).limit(3)'
 ```
 
-Each story should have a clear title, a 80-150 word summary, and a `primarySource` from the most trusted tier
+Each story should have a clear title, a summary of 60–100 words, and a `primarySource` from the most trusted tier
 that covered it.
 
 ---
@@ -230,9 +230,7 @@ docker compose exec redis redis-cli GET feed:all:current
 docker compose exec redis redis-cli ZRANGE feed:all:v1760870400000 0 9 REV WITHSCORES
 ```
 
-**What you're seeing:** the top 10 story ids with their scores. The API (next milestone) will read
-these ids and load the matching cards from MongoDB. Each snapshot expires after 30 minutes. That's long enough
-for someone to keep scrolling a consistent list while newer snapshots replace it.
+Redis shows the first 10 story IDs and their ranking values. The worker ranks stories within each publisher by score, then gives each publisher a turn. The API reads those IDs and loads the matching cards from MongoDB. Snapshots keep pagination consistent for up to 30 minutes.
 
 ---
 

@@ -50,7 +50,7 @@ Deploy the optional [Fluentd logging override](../deploy/docker-compose.logging.
 
 - Keep Caddy, Node, Mongo, Redis, and dependencies patched. Rebuild and redeploy after Dependabot updates pass CI.
 - Caddy serves HTTPS and applies HSTS and browser security headers. The API trusts one proxy so rate limits use the visitor address.
-- `REFRESH_ADMIN_UIDS` restricts manual refresh to named Firebase users.
+- `REFRESH_ADMIN_UIDS` allows the listed Firebase users to start manual pipeline runs. An empty list disables manual runs.
 - To scale API replicas: `docker compose ... up -d --scale api=3`. For worker replicas, keep `LLM_CALLS_PER_SECOND` at the configured rate: Temporal applies the queue rate across workers. Check the aggregate Gemini quota and the worker and public daily caps. `WORKER_LLM_DAILY_CAP` and `PUBLIC_LLM_DAILY_CAP` reserve distinct daily budgets; tune them to the shared Gemini quota.
 - Redis AOF and Mongo named volumes provide local restart recovery. Off-host backups and managed Temporal protect against server loss.
 - Deployments using managed Mongo or Redis must update the connection strings and remove those Compose services and their `depends_on` entries.

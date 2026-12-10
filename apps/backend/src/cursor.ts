@@ -3,8 +3,9 @@
 import { z } from 'zod';
 
 const Cursor = z.object({
-  v: z.number().int().positive().optional(), // Redis snapshot version; absent in Mongo fallback mode
+  v: z.number().int().positive().optional(), // Redis snapshot version or search start time
   o: z.number().int().min(0).max(10_000), // offset
+  q: z.string().length(22).optional(), // search filters fingerprint
 });
 export type Cursor = z.infer<typeof Cursor>;
 

@@ -1,29 +1,22 @@
-import { useEffect, useState, type FormEvent } from 'react';
-import { SignInError, useAuth } from '../auth';
-import { Link, navigate, safeNext } from '../router';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { PASSWORD_REQUIREMENTS, SignInError, useAuth } from '../auth';
+import { Link, navigate, rememberGuest, signInHref, type AuthMode } from '../router';
 import { Icon } from './Icon';
+import { LegalLinks } from './AccessPages';
 
-type Mode = 'signin' | 'signup' | 'reset';
-
-const TITLE: Record<Mode, string> = { signin: 'Sign in', signup: 'Create your account', reset: 'Reset your password' };
-const SUBMIT: Record<Mode, [idle: string, busy: string]> = {
+const TITLE: Record<AuthMode, string> = { signin: 'Sign in', signup: 'Create your account', reset: 'Reset your password' };
+const SUBMIT: Record<AuthMode, [idle: string, busy: string]> = {
   signin: ['Sign in', 'Signing in…'],
   signup: ['Create account', 'Creating your account…'],
   reset: ['Send reset link', 'Sending…'],
 };
 
-const BENEFITS = [
-  { icon: 'save', title: 'Save stories', text: 'Keep them for later, on your phone and your laptop.' },
-  { icon: 'history', title: 'Your history', text: "Everything you've read and watched, in one place." },
-  { icon: 'check', title: "Only what's new", text: "Stories you've already read stay out of your feed." },
-  { icon: 'spark', title: 'For you', text: 'A feed from the tech you use, and a daily digest if you want one.' },
-] as const;
-
 /** Sign in, create an account or reset a password. `next`: where to go afterwards. */
-export function SignInPage({ next: rawNext }: { next: string | null }) {
+export function SignInPage({ next, mode }: { next: string; mode: AuthMode }) {
   const auth = useAuth();
-  const next = safeNext(rawNext);
-  const [mode, setMode] = useState<Mode>('signin');
+  const destination = new URL(next, location.origin);
+  const publicFeed = destination.pathname === '/' && !['foryou', 'saved'].includes(destination.searchParams.get('view') ?? '');
+  const guestNext = destination.pathname === '/story' || publicFeed ? next : '/';
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -31,17 +24,21 @@ export function SignInPage({ next: rawNext }: { next: string | null }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const heading = useRef<HTMLHeadingElement>(null);
+  const invalidPassword = mode === 'signup' && error === PASSWORD_REQUIREMENTS;
 
   // Signed in (here, or already in another tab): carry on to where the reader was going.
   useEffect(() => {
     if (auth.user) navigate(next, { replace: true });
   }, [auth.user, next]);
 
-  const switchTo = (m: Mode) => {
-    setMode(m);
+  useEffect(() => {
+    setPassword('');
+    setShowPassword(false);
     setError('');
     setNotice('');
-  };
+    heading.current?.focus();
+  }, [mode]);
 
   const run = async (action: () => Promise<void>) => {
     setBusy(true);
@@ -74,7 +71,7 @@ export function SignInPage({ next: rawNext }: { next: string | null }) {
         <div className="page-card">
           <h2 className="page-title">Accounts aren't available here</h2>
           <p className="hint">Sign-in isn't set up on this server yet, so saving, history and "For you" are turned off.</p>
-          <Link className="primary" href="/">Read the news</Link>
+          <Link className="primary" href={guestNext} onClick={rememberGuest}>Read the news</Link>
         </div>
       </div>
     );
@@ -83,35 +80,13 @@ export function SignInPage({ next: rawNext }: { next: string | null }) {
   const [idle, working] = SUBMIT[mode];
   return (
     <div className="page auth-page">
-      <section className="auth-intro" aria-labelledby="auth-intro-title">
-        <h2 id="auth-intro-title" className="auth-pitch">Tech news that remembers where you left off.</h2>
-        <p className="hint">A free account. Nothing to install.</p>
-        <ul className="benefits">
-          {BENEFITS.map((b) => (
-            <li key={b.title}>
-              <span className="benefit-icon"><Icon name={b.icon} size={18} /></span>
-              <div>
-                <strong>{b.title}</strong>
-                <span>{b.text}</span>
-              </div>
-            </li>
-          ))}
-        </ul>
-      </section>
-
       <section className="auth-panel" aria-labelledby="auth-title">
-        <h2 id="auth-title" className="page-title">{TITLE[mode]}</h2>
-        {mode === 'reset' ? (
-          <p className="hint">Enter the email you signed up with and we'll send you a link to choose a new password.</p>
-        ) : (
-          <>
-            <button type="button" className="google" disabled={busy || !auth.ready} onClick={() => void run(auth.signInWithGoogle)}>
-              <GoogleMark />
-              Continue with Google
-            </button>
-            <p className="or"><span>or use your email</span></p>
-          </>
-        )}
+        <h2 id="auth-title" ref={heading} tabIndex={-1} className="page-title">{TITLE[mode]}</h2>
+        <p className="auth-switch">
+          {mode === 'signin' && <>New to TechNews? <Link href={signInHref(next, 'signup')}>Create an account</Link></>}
+          {mode === 'signup' && <>Already have an account? <Link href={signInHref(next)}>Sign in</Link></>}
+          {mode === 'reset' && <>Enter the email you used to create your account.</>}
+        </p>
 
         <form className="auth-form" onSubmit={submit}>
           {mode === 'signup' && (
@@ -129,7 +104,7 @@ export function SignInPage({ next: rawNext }: { next: string | null }) {
               <span className="form-label-row">
                 <label htmlFor="password">Password</label>
                 {mode === 'signin' && (
-                  <button type="button" className="text-button" onClick={() => switchTo('reset')}>Forgot password?</button>
+                  <Link href={signInHref(next, 'reset')}>Forgot password?</Link>
                 )}
               </span>
               <span className="password">
@@ -137,10 +112,13 @@ export function SignInPage({ next: rawNext }: { next: string | null }) {
                   id="password"
                   type={showPassword ? 'text' : 'password'}
                   value={password}
-                  onChange={(e) => setPassword(e.target.value)}
+                  onChange={(e) => {
+                    setPassword(e.target.value);
+                    if (invalidPassword) setError('');
+                  }}
                   autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
                   required
-                  minLength={mode === 'signup' ? 8 : undefined}
+                  aria-invalid={invalidPassword || undefined}
                   aria-describedby={mode === 'signup' ? 'password-rule' : undefined}
                 />
                 <button
@@ -153,27 +131,27 @@ export function SignInPage({ next: rawNext }: { next: string | null }) {
                   <Icon name={showPassword ? 'eyeOff' : 'eye'} />
                 </button>
               </span>
-              {mode === 'signup' && <span id="password-rule" className="hint">At least 8 characters.</span>}
+              {mode === 'signup' && <span id="password-rule" className="hint">{PASSWORD_REQUIREMENTS}</span>}
             </div>
           )}
+          {error && <p className="form-error" role="alert">{error}</p>}
           <button type="submit" className="primary" disabled={busy || !auth.ready}>
             {busy ? working : idle}
           </button>
         </form>
 
-        {error && <p className="form-error" role="alert">{error}</p>}
-        <p className="status" role="status">{notice}</p>
-
-        <p className="auth-switch">
-          {mode === 'signin' && (
-            <>New to TechNews? <button type="button" className="text-button" onClick={() => switchTo('signup')}>Create an account</button></>
-          )}
-          {mode === 'signup' && (
-            <>Already have an account? <button type="button" className="text-button" onClick={() => switchTo('signin')}>Sign in</button></>
-          )}
-          {mode === 'reset' && <button type="button" className="text-button" onClick={() => switchTo('signin')}>Back to sign in</button>}
-        </p>
-        <Link className="auth-skip" href={next}>Continue without an account</Link>
+        {notice && <p className="status" role="status">{notice}</p>}
+        {mode === 'reset' ? <Link href={signInHref(next)}>Back to sign in</Link> : (
+          <>
+            <p className="or"><span>or</span></p>
+            <button type="button" className="google" disabled={busy || !auth.ready} onClick={() => void run(auth.signInWithGoogle)}>
+              <GoogleMark />
+              Continue with Google
+            </button>
+          </>
+        )}
+        <Link className="auth-skip" href={guestNext} onClick={rememberGuest}>Continue as guest</Link>
+        <LegalLinks />
       </section>
     </div>
   );

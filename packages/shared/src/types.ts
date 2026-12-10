@@ -63,7 +63,7 @@ export interface StorySource {
 export interface Story {
   _id: string; // id of the first primary article, so re-saving is idempotent
   title: string;
-  summary: string; // 80-150 words
+  summary: string; // newly published briefs are 60–100 words
   tags: string[];
   category: Category;
   primaryUrl: string; // where the headline links: best trust tier, then earliest
@@ -98,6 +98,8 @@ export interface UserDoc {
   _id: string;
   stack: string[]; // technologies the reader follows, matched against story tags
   digest: DigestSettings;
+  termsAcceptance?: { version: string; acceptedAt: Date };
+  onboardingCompleted?: boolean;
   lastDigestOn?: string; // "YYYY-MM-DD" in the reader's time zone, so nobody gets two in a day
   createdAt: Date;
   updatedAt: Date;

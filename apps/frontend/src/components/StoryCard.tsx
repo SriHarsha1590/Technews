@@ -1,9 +1,10 @@
-import { useEffect, useEffectEvent, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useState } from 'react';
 import type { StoryCard as Story } from '@technews/shared';
 import { TrySheet } from './TrySheet';
 import { WatchSheet } from './WatchSheet';
+import { StoryPhoto } from './StoryPhoto';
 import { Icon } from './Icon';
-import { TRUST_LABEL, coverageText, timeAgo } from '../format';
+import { CATEGORY_LABEL, TRUST_LABEL, coverageText, timeAgo } from '../format';
 import { READ_AFTER_MS } from '../history';
 import { shareStory } from '../share';
 import { externalUrl } from '../externalUrl';
@@ -11,122 +12,62 @@ import { externalUrl } from '../externalUrl';
 interface Props {
   story: Story;
   onAsk: (story: Story) => void;
-  /** Undefined when sign-in isn't set up: the Save button is hidden. */
   save?: { saved: boolean; toggle: () => void };
-  /** Signed in: adds the story to History. `watched` when Watch was opened. */
   onRead?: (watched: boolean) => void;
+  read?: boolean;
 }
 
-export function StoryCard({ story, onAsk, save, onRead }: Props) {
+export function StoryCard({ story, onAsk, save, onRead, read }: Props) {
   const [shareNote, setShareNote] = useState('');
-  const tier = story.primarySource.trustTier;
   const [open, setOpen] = useState<'try' | 'watch' | null>(null);
-  const [imageOk, setImageOk] = useState(true);
-  const close = () => setOpen(null);
-  const ref = useRef<HTMLElement>(null);
-  const read = useEffectEvent((watched: boolean) => onRead?.(watched));
+  const tier = story.primarySource.trustTier;
+  const sourceUrl = externalUrl(story.primaryUrl);
+  const author = story.author?.trim();
+  const showAuthor = author && author.toLowerCase() !== story.primarySource.name.toLowerCase();
+  const record = useEffectEvent(() => onRead?.(false));
   const tracking = Boolean(onRead);
 
-  // Read = the card filled most of the screen for READ_AFTER_MS. Scrolling past quickly doesn't count.
   useEffect(() => {
-    const el = ref.current;
-    if (!el || !tracking) return;
+    if (!tracking) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const observer = new IntersectionObserver(
-      ([e]) => {
-        clearTimeout(timer);
-        const screen = e.rootBounds?.height ?? innerHeight;
-        if (e.intersectionRatio >= 0.6 || e.intersectionRect.height >= screen * 0.6) timer = setTimeout(() => read(false), READ_AFTER_MS);
-      },
-      { threshold: [0, 0.25, 0.5, 0.6, 0.75, 1] },
-    );
-    observer.observe(el);
+    const start = () => {
+      clearTimeout(timer);
+      if (!document.hidden) timer = setTimeout(record, READ_AFTER_MS);
+    };
+    start();
+    document.addEventListener('visibilitychange', start);
     return () => {
       clearTimeout(timer);
-      observer.disconnect();
+      document.removeEventListener('visibilitychange', start);
     };
-  }, [tracking]);
-
-  const openSheet = (which: 'try' | 'watch') => {
-    onRead?.(which === 'watch');
-    setOpen(which);
-  };
+  }, [tracking, story.id]);
 
   return (
-    <article className="card" id={`card-${story.id}`} aria-labelledby={`h-${story.id}`} ref={ref}>
-      <header className="card-meta">
-        <span className="source">{story.primarySource.name}</span>
-        <span className={`trust trust-${tier}`}>
-          {tier === 'official' && <Icon name="check" />}
-          {TRUST_LABEL[tier]}
-        </span>
-        <time className="when" dateTime={story.publishedAt}>
-          {timeAgo(story.publishedAt)}
-        </time>
-        <span className="card-meta-tools">
-          <button
-            type="button"
-            className="card-share"
-            aria-label={`Share ${story.title}`}
-            title="Share story"
-            onClick={() => { void shareStory(story.id, story.title).then(setShareNote); }}
-          >
-            <Icon name="share" />
-          </button>
-          {save && (
-            <button
-              type="button"
-              className="save"
-              aria-pressed={save.saved}
-              aria-label={save.saved ? 'Saved' : 'Save'}
-              title={save.saved ? 'Remove from Saved' : 'Save for later'}
-              onClick={save.toggle}
-            >
-              <Icon name="save" />
-            </button>
-          )}
-        </span>
-      </header>
-
-      {story.imageUrl && (
-        // The box stays when the picture fails to load, so cards don't jump around.
-        <div className="card-image">
-          {imageOk && <img src={story.imageUrl} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setImageOk(false)} />}
+    <article className="reader-article" aria-labelledby="reader-headline">
+      <header className="reader-head">
+        <p className="story-kicker"><span className="category-label">{CATEGORY_LABEL[story.category]}</span>{read && <span className="read-mark"><Icon name="check" /> Read</span>}</p>
+        <h2 id="reader-headline" tabIndex={-1}>{story.title}</h2>
+        <div className="story-byline">
+          <strong>{sourceUrl ? <a className="publisher-link" href={sourceUrl} target="_blank" rel="noopener noreferrer">Read on <span>{story.primarySource.name}</span></a> : story.primarySource.name}</strong>
+          {tier !== 'community' && <span className={`trust trust-${tier}`}>{tier === 'official' && <Icon name="check" />}{TRUST_LABEL[tier]}</span>}
+          <time dateTime={story.publishedAt}>{timeAgo(story.publishedAt)}</time>
         </div>
-      )}
-
-      <h2 className="headline" id={`h-${story.id}`}>
-        {externalUrl(story.primaryUrl) ? (
-          <a href={externalUrl(story.primaryUrl)!} target="_blank" rel="noopener noreferrer" onClick={() => onRead?.(false)}>{story.title}</a>
-        ) : story.title}
-      </h2>
-      <p className="byline">By {story.author ?? story.primarySource.name}</p>
-
-      <p className="summary">{story.summary}</p>
-
-      <p className="coverage">{coverageText(story.sourceCount)}</p>
-
-      <footer className="actions">
-        <button type="button" className="action" aria-haspopup="dialog" onClick={() => openSheet('try')}>
-          <Icon name="try" />
-          Try it
-        </button>
-        <button type="button" className="action" aria-haspopup="dialog" onClick={() => openSheet('watch')}>
-          <Icon name="watch" />
-          Watch
-        </button>
-        <button type="button" className="action" aria-haspopup="dialog" onClick={() => {
-            onRead?.(false);
-            onAsk(story);
-          }}>
-          <Icon name="ask" />
-          Ask
-        </button>
+        {showAuthor && <p className="reader-author">By {author}</p>}
+        <div className="reader-utilities">
+          {save && <button type="button" className="secondary with-icon" aria-pressed={save.saved} onClick={save.toggle}><Icon name="save" />{save.saved ? 'Saved' : 'Save'}</button>}
+          <button type="button" className="secondary with-icon reader-try" aria-haspopup="dialog" onClick={() => { onRead?.(false); setOpen('try'); }}><Icon name="try" />Try it</button>
+          <button type="button" className="secondary with-icon" onClick={() => { void shareStory(story.id, story.title).then(setShareNote); }}><Icon name="share" />Share</button>
+        </div>
+        {shareNote && <p role="status" className="hint">{shareNote}</p>}
+      </header>
+      <StoryPhoto url={story.imageUrl} className="reader-photo" priority />
+      <div className="reader-body"><p className="brief-label">AI-written brief</p><p className="reader-summary">{story.summary}</p>{story.sourceCount > 1 && <p className="hint">{coverageText(story.sourceCount)}</p>}</div>
+      <footer className="reader-actions" aria-label="Story tools">
+        <button type="button" className="action" aria-haspopup="dialog" onClick={() => { onRead?.(true); setOpen('watch'); }}><Icon name="watch" />Watch</button>
+        <button type="button" className="action" aria-haspopup="dialog" onClick={() => { onRead?.(false); onAsk(story); }}><Icon name="ask" />Ask about this story</button>
       </footer>
-      {shareNote && <p role="status">{shareNote}</p>}
-
-      <TrySheet story={story} open={open === 'try'} onClose={close} />
-      <WatchSheet story={story} open={open === 'watch'} onClose={close} />
+      <TrySheet story={story} open={open === 'try'} onClose={() => setOpen(null)} />
+      <WatchSheet story={story} open={open === 'watch'} onClose={() => setOpen(null)} />
     </article>
   );
 }

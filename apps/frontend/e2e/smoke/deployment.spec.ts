@@ -22,6 +22,7 @@ test('deployed build matches the tested commit', async ({ request }) => {
 
 test('feed, story detail, categories, and reader controls are available', async ({ page, request }) => {
   await page.goto('/');
+  await page.getByRole('button', { name: 'Continue as guest' }).click();
   await expect(page.getByRole('article').first()).toBeVisible();
   await expect(page.getByRole('button', { name: 'Refresh stories' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Ask the feed' })).toBeVisible();
@@ -52,6 +53,7 @@ test('feed, story detail, categories, and reader controls are available', async 
 
 test('mobile and desktop feed fit the viewport', async ({ page }) => {
   await page.goto('/');
+  await page.getByRole('button', { name: 'Continue as guest' }).click();
   await expect(page.getByRole('article').first()).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });

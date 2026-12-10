@@ -30,12 +30,13 @@ export async function getRedis() {
 export async function ensureIndexes(): Promise<void> {
   await (await articles()).createIndexes([
     { key: { status: 1, fetchedAt: 1 } }, // summarizer picks up 'new' articles, oldest first
+    { key: { sourceId: 1, fetchedAt: -1 } }, // most recent article ingested from a publisher
     { key: { storyId: 1 } },
     CONTENT_RETENTION_INDEXES.articles,
   ]);
   await (await stories()).createIndexes([
     { key: { publishedAt: -1 } }, // feed rebuild + story matching window
-    { key: { category: 1, score: -1 } }, // API fallback when Redis is empty
+    { key: { category: 1, score: -1 } },
     { key: { tryCheckedAt: 1, publishedAt: -1 } }, // try-links workflow finds unsearched stories
     { key: { 'tryLinks.checkedAt': 1 } }, // weekly re-check
     { key: { imageCheckedAt: 1, publishedAt: -1 } }, // image search finds stories it hasn't looked at

@@ -31,10 +31,13 @@ const feeds: FeedStore = {
   async ping() { return !redisDown; },
 };
 const stories: StoryStore = {
+  async searchFeed() { return []; },
+  async publishers() { return []; },
   async cardsByIds(ids) { return ids.flatMap((i) => all.filter((s) => s.id === i)); },
   async topByScore(feed, offset, count) { return all.filter((s) => feed === 'all' || s.category === feed).slice(offset, offset + count); },
   async detail(i) { return all.find((s) => s.id === i) ?? null; },
   async byTags() { return []; },
+  async latestStoryAt() { return null; },
   async popularTags() { return []; },
   async ping() { return true; },
 };

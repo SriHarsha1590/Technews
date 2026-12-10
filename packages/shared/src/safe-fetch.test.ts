@@ -86,3 +86,13 @@ test('RSS feeds use the same bounded, pinned network boundary', async () => {
   assert.deepEqual(f.pinned, ['93.184.215.14']);
   assert.equal(await safeFetchFeed('https://example.com/feed.xml', { resolve, request: f.request, maxBytes: 10 }), '');
 });
+
+test('accepts RSS mislabeled as a download and rejects a mislabeled HTML error page', async () => {
+  const xml = '<?xml version="1.0"?>\n<!-- feed -->\n<rss version="2.0"><channel><title>Python</title></channel></rss>';
+  const f = fixture({
+    'https://example.com/feed.xml': { body: xml, contentType: 'application/octet-stream' },
+    'https://example.com/error.xml': { body: '<html>Unavailable</html>', contentType: 'application/octet-stream' },
+  });
+  assert.equal(await safeFetchFeed('https://example.com/feed.xml', { resolve, request: f.request }), xml);
+  assert.equal(await safeFetchFeed('https://example.com/error.xml', { resolve, request: f.request }), '');
+});

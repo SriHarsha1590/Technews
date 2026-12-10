@@ -1,7 +1,7 @@
 // Data access behind small interfaces, so routes can be tested with in-memory fakes.
-import { MongoClient, type Collection } from 'mongodb';
+import { MongoClient, type Collection, type Filter } from 'mongodb';
 import type { RedisClientType } from 'redis';
-import { CONTENT_RETENTION_INDEXES, feedCurrentKey, feedKey, RETENTION_DAYS, type FeedName, type PopularTag, type Story, type StoryCard, type StoryDetail } from '@technews/shared';
+import { CONTENT_RETENTION_INDEXES, FEED_MAX_ITEMS, FEED_WINDOW_HOURS, feedCurrentKey, feedKey, rankFeedStories, readableBrief, RETENTION_DAYS, type FeedName, type FeedQuery, type PopularTag, type Story, type StoryCard, type StoryDetail } from '@technews/shared';
 
 export interface FeedStore {
   currentVersion(feed: FeedName): Promise<number | null>;
@@ -13,11 +13,14 @@ export interface FeedStore {
 export interface StoryStore {
   /** Cards in the same order as `ids`; ids with no story are skipped. */
   cardsByIds(ids: string[]): Promise<StoryCard[]>;
-  /** Used when Redis has nothing: rank by the score the worker saved in Mongo. */
+  /** Used when Redis has nothing: rank recent stories using the same publisher mix. */
   topByScore(feed: FeedName, offset: number, count: number): Promise<StoryCard[]>;
+  searchFeed(query: FeedQuery, through: Date, offset: number, count: number): Promise<StoryCard[]>;
+  publishers(): Promise<string[]>;
   detail(id: string): Promise<StoryDetail | null>;
   /** "For you": stories tagged with any of `tags`, newest first. */
   byTags(tags: string[], since: Date, offset: number, count: number): Promise<StoryCard[]>;
+  latestStoryAt(scope: { category: FeedName } | { tags: string[] }, since: Date, publishedThrough?: number): Promise<string | null>;
   /** Most used tags since `since`, for the "My stack" picker. */
   popularTags(since: Date, limit: number): Promise<PopularTag[]>;
   ping(): Promise<boolean>;
@@ -30,11 +33,30 @@ const CARD_FIELDS = {
 
 type CardDoc = Pick<Story, keyof typeof CARD_FIELDS>;
 
+function retainedStories(through: Date): Filter<Story> {
+  const window = { $gte: new Date(through.getTime() - FEED_WINDOW_HOURS * 3_600_000), $lte: through };
+  return { $or: [{ createdAt: window }, { createdAt: { $exists: false }, publishedAt: window }] };
+}
+
+const searchAliases = new Map([
+  ['k8s', 'kubernetes'], ['js', 'javascript'], ['ts', 'typescript'],
+  ['llm', '"large language model"'], ['ai', '"artificial intelligence"'],
+]);
+
+function searchTerms(query: string) {
+  const words = query.match(/-?"[^"]*"|\S+/g) ?? [];
+  const aliases = words.flatMap((word) => {
+    const alias = searchAliases.get(word.toLowerCase());
+    return alias && (!alias.includes('"') || words.length === 1) ? [alias] : [];
+  });
+  return [query, ...new Set(aliases)].join(' ');
+}
+
 export function toCard(s: CardDoc): StoryCard {
   return {
     id: s._id,
     title: s.title,
-    summary: s.summary,
+    summary: readableBrief(s.summary),
     tags: s.tags,
     category: s.category,
     primaryUrl: s.primaryUrl,
@@ -50,20 +72,47 @@ export function toCard(s: CardDoc): StoryCard {
 
 export function mongoStoryStore(client: MongoClient, dbName: string): StoryStore {
   const col: Collection<Story> = client.db(dbName).collection<Story>('stories');
+  async function cardsByIds(ids: string[]): Promise<StoryCard[]> {
+    if (!ids.length) return [];
+    const docs = await col.find({ _id: { $in: ids } }).project<CardDoc>(CARD_FIELDS).toArray();
+    const byId = new Map(docs.map((d) => [d._id, d])); // $in does not keep order
+    return ids.flatMap((id) => {
+      const d = byId.get(id);
+      return d ? [toCard(d)] : [];
+    });
+  }
+
   return {
-    async cardsByIds(ids) {
-      if (!ids.length) return [];
-      const docs = await col.find({ _id: { $in: ids } }).project<CardDoc>(CARD_FIELDS).toArray();
-      const byId = new Map(docs.map((d) => [d._id, d])); // $in does not keep order
-      return ids.flatMap((id) => {
-        const d = byId.get(id);
-        return d ? [toCard(d)] : [];
-      });
-    },
+    cardsByIds,
     async topByScore(feed, offset, count) {
-      const filter = feed === 'all' ? {} : { category: feed };
-      const docs = await col.find(filter).sort({ score: -1, _id: 1 }).skip(offset).limit(count).project<CardDoc>(CARD_FIELDS).toArray();
+      if (offset >= FEED_MAX_ITEMS) return [];
+      const since = new Date(Date.now() - FEED_WINDOW_HOURS * 3_600_000);
+      const candidates = await col
+        .find({ publishedAt: { $gte: since }, ...(feed === 'all' ? {} : { category: feed }) })
+        .project<Pick<Story, '_id' | 'primarySource' | 'score'>>({ _id: 1, 'primarySource.name': 1, score: 1 })
+        .toArray();
+      const ids = rankFeedStories(candidates).slice(offset, Math.min(offset + count, FEED_MAX_ITEMS)).map((story) => story._id);
+      return cardsByIds(ids);
+    },
+    async searchFeed({ category, q, publisher }, through, offset, count) {
+      const filter: Filter<Story> = {
+        ...retainedStories(through),
+        ...(category === 'all' ? {} : { category }),
+        ...(q ? { $text: { $search: searchTerms(q) } } : {}),
+        ...(publisher ? { $and: [{ $or: [{ 'primarySource.name': publisher }, { 'sources.name': publisher }] }] } : {}),
+      };
+      const docs = await col.find(filter)
+        .sort(q ? { relevance: { $meta: 'textScore' }, publishedAt: -1, _id: 1 } : { publishedAt: -1, _id: 1 })
+        .skip(offset)
+        .limit(count)
+        .project<CardDoc>(CARD_FIELDS)
+        .toArray();
       return docs.map(toCard);
+    },
+    async publishers() {
+      const filter = retainedStories(new Date());
+      const [primary, others] = await Promise.all([col.distinct('primarySource.name', filter), col.distinct('sources.name', filter)]);
+      return [...new Set([...primary, ...others])].filter(Boolean).sort((a, b) => a.localeCompare(b));
     },
     async byTags(tags, since, offset, count) {
       if (!tags.length) return [];
@@ -75,6 +124,18 @@ export function mongoStoryStore(client: MongoClient, dbName: string): StoryStore
         .project<CardDoc>(CARD_FIELDS)
         .toArray();
       return docs.map(toCard);
+    },
+    async latestStoryAt(scope, since, publishedThrough) {
+      const filter: Filter<Story> = { publishedAt: { $gte: since } };
+      if ('tags' in scope) {
+        if (!scope.tags.length) return null;
+        filter.tags = { $in: scope.tags };
+      } else if (scope.category !== 'all') {
+        filter.category = scope.category;
+      }
+      if (publishedThrough !== undefined) filter.createdAt = { $lte: new Date(publishedThrough) };
+      const newest = await col.findOne(filter, { sort: { createdAt: -1 }, projection: { createdAt: 1 } });
+      return newest?.createdAt?.toISOString() ?? null;
     },
     async popularTags(since, limit) {
       return col

@@ -32,9 +32,9 @@ export interface IngestSummary {
   totalInserted: number;
 }
 
-export async function ingestAllWorkflow(): Promise<IngestSummary> {
+export async function ingestAllWorkflow(scheduledAt?: number): Promise<IngestSummary> {
   const sources = await listSources();
-  const results = await Promise.allSettled(sources.map((s) => ingestSource(s))); // one broken feed can't stop the rest
+  const results = await Promise.allSettled(sources.map((s) => scheduledAt === undefined ? ingestSource(s) : ingestSource(s, scheduledAt)));
 
   const summary: IngestSummary = { ok: [], failed: [], totalInserted: 0 };
   results.forEach((r, i) => {
@@ -169,9 +169,12 @@ export async function refreshBatchWorkflow(groups: activities.ArticleLite[][]): 
  * So the first cards (with their Try it links) are ready after one batch, not after all of them.
  * Then it catches up on older stories still missing an image or Try it links, and re-ranks every feed.
  */
-async function runRefreshWorkflow(): Promise<RefreshSummary> {
+async function runRefreshWorkflow(scheduled: boolean): Promise<RefreshSummary> {
   // Child id is unique per run, so it never collides with the scheduled ingest.
-  const ingest = await executeChild(ingestAllWorkflow, { workflowId: `${workflowInfo().workflowId}-ingest-${workflowInfo().runId}` });
+  const ingest = await executeChild(ingestAllWorkflow, {
+    workflowId: `${workflowInfo().workflowId}-ingest-${workflowInfo().runId}`,
+    ...(scheduled ? { args: [Date.now()] } : {}),
+  });
 
   const pending = await loadPendingArticles(MAX_ARTICLES_PER_RUN);
   const { attached, groups } = await assignToStories(pending);
@@ -209,9 +212,9 @@ async function runRefreshWorkflow(): Promise<RefreshSummary> {
   return summary;
 }
 
-export async function refreshWorkflow(): Promise<RefreshSummary> {
+export async function refreshWorkflow(scheduled = false): Promise<RefreshSummary> {
   try {
-    return await runRefreshWorkflow();
+    return await runRefreshWorkflow(scheduled);
   } catch (error) {
     log.error('pipeline failed', { event: 'pipeline_failed', workflowId: workflowInfo().workflowId, errorName: error instanceof Error ? error.name : 'UnknownError' });
     throw error;

@@ -3,7 +3,9 @@
 // results are saved, while a Watch summary fallback can be retried on a later view.
 import {
   AskAnswer,
+  ExplainerScene,
   ExplainerScript,
+  SUMMARY_MIN_WORDS,
   TryGuideScript,
   WORDS_PER_SECOND,
   EXPLAINER_MIN_WORDS,
@@ -60,7 +62,7 @@ const seconds = (scenes: { narration: string }[]) => Math.round(wordCount(scenes
 /** A published summary is already attributed and bounded; use it when script generation fails. */
 function summaryExplainer(summary: string): ExplainerView['scenes'] | null {
   const words = summary.trim().split(/\s+/);
-  if (words.length < EXPLAINER_MIN_WORDS) return null;
+  if (words.length < SUMMARY_MIN_WORDS) return null;
   const usable = words.slice(0, EXPLAINER_MAX_WORDS);
   const captions = ['What happened', 'The details', 'Why it matters', 'More context', 'The bigger picture', 'What to watch'];
   for (let count = 3; count <= 6; count++) {
@@ -68,8 +70,7 @@ function summaryExplainer(summary: string): ExplainerView['scenes'] | null {
       caption: captions[i],
       narration: usable.slice(Math.floor(i * usable.length / count), Math.floor((i + 1) * usable.length / count)).join(' '),
     }));
-    const parsed = ExplainerScript.safeParse({ scenes });
-    if (parsed.success) return parsed.data.scenes;
+    if (scenes.every((scene) => ExplainerScene.safeParse(scene).success)) return scenes;
   }
   return null;
 }

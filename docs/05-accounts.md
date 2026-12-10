@@ -1,16 +1,16 @@
 # Guide 5: Accounts, Saved, My stack and the daily digest
 
-Readers can now sign in with Google and get four things:
+Readers can create an account with email, sign in with email or Google, or browse as a guest.
 
 | Feature | What the reader sees |
 |---|---|
-| **Sign in** | A "Sign in" link top right opens the **sign-in page** (`/signin`): Google, or email and password (with "Forgot password?" and "Create an account"). Once signed in, their photo or initial opens the **account menu**: Profile, Saved, History, Sign out |
+| **Sign in** | The welcome screen offers Google or email sign-in, account creation, and guest access. Account holders accept the current Terms before using account features. Their photo or initial opens Profile, Saved, History, and Sign out |
 | **Profile** | `/profile`: name, email, member since, counts of stories read / watched / saved, My stack, daily digest, sign out |
-| **Saved** | A bookmark on every card; saved stories are on the **Saved page** (`/saved`), on any device |
+| **Saved** | Save from the article reader and revisit the story on the **Saved page** (`/saved`) from any signed-in device |
 | **History** | `/history`: every story the reader read or watched, grouped by day, filter "Watched", remove one or clear all. Private to each account |
-| **Only what's new** | Stories read on an **earlier visit** are hidden from the feed (unless saved), so new stories come first. A card counts as read after filling the screen for 4 seconds, or when its headline, Try it, Watch or Ask is used. Stories read during this visit stay on screen until the next one, so nothing vanishes mid-scroll. Removing a story from History brings it back |
+| **Read markers** | After four seconds in the article reader, or after using a story tool, the story receives a read marker and is added to History. Removing a history entry clears its read marker |
 | **For you** | Pick technologies under **My stack**; the **For you** tab shows everything in them from the last 30 days, newest first |
-| **Daily digest** | One notification a day, at the hour they choose, with the top 3 new stories in their stack |
+| **Daily digest** | An account-wide schedule delivers up to one digest a day. Readers choose which browsers receive it |
 
 Everything is optional. Until sign-in is set up, the app hides every account feature and works exactly as before.
 
@@ -24,16 +24,18 @@ Everything is optional. Until sign-in is set up, the app hides every account fea
 |---|---|
 | `src/auth.tsx` | Sign-in state. Loads Firebase only if it's configured, as a separate download |
 | `src/bookmarks.ts` | Which stories are saved; the bookmark flips instantly and rolls back if the server refuses |
-| `src/components/SettingsSheet.tsx` | My stack, the daily digest, sign out |
-| `src/components/ViewTabs.tsx` | Tabs: **For you** (signed in), the categories, **Saved** (signed in) |
-| `src/components/Feed.tsx` | Now shows any list of cards: a category, For you or Saved |
+| `src/components/AccountSettings.tsx` | Topic selection, digest schedule, and device status |
+| `src/components/ViewTabs.tsx` | **For You** and category navigation |
+| `src/components/Feed.tsx` | Browse cards for a category or For You |
 | `src/push.ts`, `public/sw.js` | Turn notifications on/off; the service worker shows them and opens the app when tapped |
 
 **API (`apps/backend`)**
 
 | Endpoint | What it does |
 |---|---|
-| `GET /me` | Your stack and digest settings |
+| `GET /me` | Your stack, digest, Terms acceptance, and onboarding state |
+| `PUT /me/terms` | Accept the provided current Terms version |
+| `PUT /me/onboarding` | Finish onboarding and optionally save a topic selection |
 | `PUT /me/stack` | Save your stack (cleaned: trimmed, lowercase, no duplicates, max 20) |
 | `GET /me/feed` | "For you": stories tagged with your stack, last 30 days |
 | `GET /me/bookmarks`, `GET /me/bookmarks/ids` | Saved stories (newest first) and just their ids |
@@ -41,15 +43,17 @@ Everything is optional. Until sign-in is set up, the app hides every account fea
 | `PUT /me/digest` | Digest on/off, hour, and your time zone |
 | `GET /me/stats` | Counts for the Profile page: read, watched, saved |
 | `GET /me/history?filter=all\|watched` | History, newest first (keeps a copy of each card, so it outlives the 7-day story retention) |
-| `GET /me/history/ids` | Ids read in the last 8 days: what the feed hides |
+| `GET /me/history/ids` | IDs to mark as read in the feed |
 | `PUT /me/history/:id` | Record a read (`{"watched": true}` for Watch); reading again moves it to the top |
 | `DELETE /me/history/:id`, `DELETE /me/history` | Remove one entry / clear all |
 | `POST` / `DELETE /me/push` | Register / remove this browser for notifications |
+| `POST /me/push/status` | Check whether this browser's subscription belongs to the signed-in reader |
 | `GET /tags/popular` | Topics for the My stack picker (public) |
 | `GET /push/public-key` | The public key browsers need to subscribe (public) |
 
 Every `/me` route needs `Authorization: Bearer <Firebase ID token>`. The API checks the token's signature
 against Google's published keys, plus its project, issuer and expiry (`src/auth.ts`), using the `jose` library.
+The API also checks acceptance of the current Terms for private reader features.
 No Firebase service account or secret file is needed on the server. `/me` responses are `private, no-store`,
 so Cloudflare never caches one reader's data for another.
 
@@ -58,7 +62,7 @@ whether it's their chosen hour in **their own time zone** (with a 3-hour catch-u
 picks the top 3 stories from the last 24 hours in their stack, and sends one notification to each of their
 devices. A reader never gets two in one day, and readers with nothing new get nothing.
 
-**Data stored per reader:** their Firebase id, stack, digest settings, saved story ids, reading history
+**Data stored per reader:** their Firebase ID, stack, digest settings, Terms acceptance, onboarding completion, saved story IDs, reading history
 (`history` collection: story copy, first/last read time, last watched time) and push subscriptions.
 No name or email is stored on our server; the Profile page reads them from Firebase in the browser.
 
@@ -70,11 +74,10 @@ No name or email is stored on our server; the Profile page reads them from Fireb
    Google Analytics isn't needed.
 2. In the left menu: **Build → Authentication → Get started**.
 3. Open the **Sign-in method** tab, click **Google**, switch it on, pick a support email, **Save**.
-   Then **Add new provider → Email/Password**, switch on the first toggle (not "Email link"), **Save**.
-   Without this, the email form on the sign-in page says email sign-in isn't turned on.
-4. **Authentication → Settings → Authorized domains**: `localhost` is already there. Add your real domain
-   when you put the app online.
-5. Click the gear icon → **Project settings → General**. Under **Your apps**, click the web icon `</>`,
+   Then open **Add new provider → Email/Password**, enable **Email/Password**, and save.
+4. Under **Authentication → Settings → Password policy**, set the enforcement mode to **Require** and the minimum length to **8**. Require an uppercase letter and a non-alphanumeric character. Leave forced upgrades at sign-in off so existing readers can still sign in with their current password. Firebase enforces the policy when accounts are created or passwords are reset. [Firebase password authentication guide](https://firebase.google.com/docs/auth/web/password-auth#recommended-set-a-password-policy)
+5. Under **Authentication → Settings → Authorized domains**, add your site domain and any hostnames you use for local sign-in.
+6. Click the gear icon → **Project settings → General**. Under **Your apps**, click the web icon `</>`,
    name it `technews-web` and register it (no Firebase Hosting). It shows a `firebaseConfig` block.
 
 ---
@@ -132,8 +135,8 @@ New tests cover:
 3. **Save** a story with the bookmark icon, then open the **Saved** tab.
 4. Click your initial (top right) → **My stack** → pick a few topics or add your own → **Save my stack**.
    Open **For you**.
-5. Under **Daily digest**, tick **Send me a daily digest**. The browser asks to allow notifications: allow it.
-   Pick the hour.
+5. Under **Daily digest**, tick **Send me a daily digest**, choose the hour, and select **Enable on this device**.
+   Allow notifications when the browser prompts you.
 6. Add the hourly schedule (once):
    ```bash
    npm run schedules
@@ -164,10 +167,10 @@ Push subscriptions are accepted only for known browser push-service hosts.
 | Symptom | Likely cause | Fix |
 |---|---|---|
 | No "Sign in" button | `VITE_FIREBASE_*` missing, or web app not restarted | Fill all four in `.env`, restart `npm run web` |
-| Google window says "unauthorized domain" | The address isn't in Authorized domains | Add it in Firebase (Step 2.4) |
+| Google window says "unauthorized domain" | The address is missing from Authorized domains | Add it in Firebase (Step 2.5) |
 | Saving fails: "Sign-in is not set up on this server" | `FIREBASE_PROJECT_ID` empty | Set it in `.env`, restart the API |
 | Saving fails: "Your sign-in has expired or is invalid" | `FIREBASE_PROJECT_ID` doesn't match the web app's project | Use the same project id in both |
 | Digest: "Notifications are blocked for this site" | You clicked Block earlier | Click the lock icon in the address bar → Notifications → Allow |
 | Digest: "Notifications are not set up on this server" | `VAPID_PUBLIC_KEY` empty | Generate keys with `npx web-push generate-vapid-keys`, set `VAPID_*` in `.env`, restart |
 | `npm run digest` shows `due: 0` | Not your chosen hour yet, or already sent today | Set the time to the current hour; it's one digest per day |
-| `noDevice: 1` | Digest is on but this browser isn't subscribed | Untick and tick **Send me a daily digest** again |
+| `noDevice: 1` | Digest is on but no browser is subscribed | Select **Enable on this device** in Profile |

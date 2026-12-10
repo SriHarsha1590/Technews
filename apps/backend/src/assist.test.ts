@@ -46,8 +46,8 @@ test('Watch rejects two invalid AI scripts without saving an unusable explainer'
   assert.equal(saves, 0);
 });
 
-test('Watch uses the published summary without caching it when AI script validation fails', async () => {
-  const summary = 'The company published a detailed account of its new developer tool and explained how teams can use the release in everyday work. '.repeat(5).trim();
+test('Watch uses a short published brief without caching it when script validation fails', async () => {
+  const summary = 'The company published a detailed account of its new developer tool and explained how teams can use the release in everyday work. '.repeat(3).trim();
   const story: AiStory = {
     id: '000000000000000000000003', title: 'New developer tool', summary, tags: [], category: 'tools',
     primaryUrl: 'https://example.com/tool', primarySource: { name: 'Example', url: 'https://example.com', trustTier: 'official' },
@@ -62,7 +62,7 @@ test('Watch uses the published summary without caching it when AI script validat
     store, fetchHtml: async () => '', ai: { json: async () => ({ scenes: [] }) },
   });
   assert.ok(result);
-  assert.ok(result.seconds >= 30 && result.seconds <= 60);
+  assert.ok(result.seconds >= 25 && result.seconds < 30);
   assert.ok(result.scenes.length >= 3 && result.scenes.length <= 6);
   assert.equal(result.scenes.map((s) => s.narration).join(' '), summary);
   assert.equal(saved, undefined);

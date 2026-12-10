@@ -6,6 +6,7 @@ import {
   SummaryResponse,
   SUMMARY_MIN_WORDS,
   SUMMARY_MAX_WORDS,
+  wordCount,
   CATEGORIES,
   type Article,
   type Story,
@@ -17,12 +18,10 @@ import { articles, stories } from '../db';
 import { groupByTitle, sameStory } from '../cluster';
 import { extractText } from '../extract';
 import { generateJson, DailyCapReached } from '../llm';
-import { opsLog } from '../ops-log';
 import { USER_AGENT } from '../config';
 
 const MAX_ATTEMPTS = 3;
 const MATCH_WINDOW_HOURS = 48;
-const THIN_TEXT_CHARS = 300;
 
 /** Just the fields the pipeline needs; keeps workflow history small. */
 export type ArticleLite = Pick<
@@ -38,7 +37,7 @@ export interface GroupInput {
 export interface SummarizeResult {
   summaries: { groupIndex: number; summary: StorySummary }[];
   insufficient: number[]; // group indexes the AI said it couldn't summarize honestly
-  invalid: number[]; // group indexes whose output broke the rules (e.g. 140 words)
+  invalid: number[]; // group indexes whose output broke the rules
   capped: boolean; // daily AI budget used up; nothing was attempted
 }
 
@@ -120,7 +119,7 @@ export async function buildContexts(groups: ArticleLite[][]): Promise<GroupInput
     groups.map(async (group) => {
       const lines = group.slice(0, 4).map((a) => `- [${a.sourceName}] ${a.title}\n  ${a.snippet}`);
       let text = lines.join('\n');
-      if (group.reduce((n, a) => n + a.snippet.length, 0) < THIN_TEXT_CHARS) {
+      if (group.slice(0, 4).reduce((n, a) => n + wordCount(a.snippet), 0) < SUMMARY_MAX_WORDS) {
         const page = await fetchPageText(pickPrimary(group).url);
         if (page) text += `\n  Article text: ${page}`;
       }
@@ -136,7 +135,7 @@ function buildPrompt(inputs: GroupInput[]): string {
   return `You write short news cards for software developers.
 For each numbered story, using ONLY the text given for it:
 - title: a clear, neutral headline, max 90 characters, no clickbait.
-- summary: ${SUMMARY_MIN_WORDS} to ${SUMMARY_MAX_WORDS} words. Say what happened, what it is, and who should care. Plain language, no hype, no markdown.
+- summary: a complete, standalone news brief of ${SUMMARY_MIN_WORDS} to ${SUMMARY_MAX_WORDS} words. Lead with what happened, then include the key facts and why it matters if the sources explain that. Use plain language and complete sentences. Do not ask readers to click, read more, or visit the source. No hype, markdown, or teasers.
 - tags: 1 to 5 short lowercase tags (technologies, products, companies).
 - category: one of ${CATEGORIES.join(', ')}. Use "tools" when the story is mainly a launch or release of something readers can use now:
   a new tool, app, product, library, framework, model, API, device or technology, or a major new version or feature of one, in any field.
@@ -165,42 +164,13 @@ export function parseSummaryResponse(raw: unknown, groupCount: number): Omit<Sum
   return out;
 }
 
-/** A short, source-attributed preview keeps the feed usable during a provider outage. */
-export function sourcePreviews(inputs: GroupInput[]): SummarizeResult {
-  const result: SummarizeResult = { summaries: [], insufficient: [], invalid: [], capped: false };
-  inputs.forEach(({ articles }, groupIndex) => {
-    const primary = pickPrimary(articles);
-    const snippet = primary.snippet.replace(/\s+/g, ' ').trim();
-    if (primary.title.length < 10 || !snippet) {
-      result.insufficient.push(groupIndex);
-      return;
-    }
-    const preview = snippet.length > 240 ? `${snippet.slice(0, 237).trimEnd()}…` : snippet;
-    result.summaries.push({
-      groupIndex,
-      summary: {
-        index: groupIndex,
-        title: primary.title.slice(0, 120),
-        summary: `From ${primary.sourceName}: ${preview} Read the original article for full details.`,
-        tags: [primary.category],
-        category: primary.category,
-      },
-    });
-  });
-  return result;
-}
-
 export async function summarizeGroups(inputs: GroupInput[], generate: typeof generateJson = generateJson): Promise<SummarizeResult> {
   let raw: unknown;
   try {
     raw = await generate(buildPrompt(inputs), SummaryResponse);
   } catch (err) {
     if (err instanceof DailyCapReached) return { summaries: [], insufficient: [], invalid: [], capped: true };
-    if (Number((err as { status?: unknown })?.status) === 503) {
-      opsLog('warn', 'summary_source_preview', { groups: inputs.length });
-      return sourcePreviews(inputs);
-    }
-    throw err; // e.g. 429 rate limit: Temporal retries with backoff
+    throw err; // Temporal retries with backoff and leaves unpublished articles available for a later run.
   }
   const result = { ...parseSummaryResponse(raw, inputs.length), capped: false };
   log.info('summarized batch', {

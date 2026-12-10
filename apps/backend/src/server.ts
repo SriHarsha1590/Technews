@@ -8,6 +8,7 @@ import { firebaseVerifier } from './auth';
 import { geminiAi } from './ai';
 import { temporalRefresher } from './refresh';
 import { config, USER_AGENT } from './config';
+import { mongoPublisherHealth } from './publisherHealth';
 
 /** HTML of one of our stories' source pages, or '' if it can't be read. Never called with reader-supplied URLs. */
 async function fetchHtml(url: string): Promise<string> {
@@ -45,6 +46,7 @@ async function main() {
     userRequestsPerMinute: config.userRequestsPerMinute,
     trustProxy: config.trustProxy,
     refreshAdminUids: config.refreshAdminUids,
+    publisherHealth: mongoPublisherHealth(mongo, config.mongoDb),
     sharedCounter: async (key) => {
       const k = `rl:${key}:${Math.floor(Date.now() / 60_000)}`;
       const n = await redis.incr(k);

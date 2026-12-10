@@ -6,6 +6,9 @@ import '@fontsource-variable/literata';
 import './styles.css';
 import { App } from './App';
 import { AuthProvider, useAuth } from './auth';
+import { applyAppearance } from './appearance';
+
+applyAppearance();
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false } },

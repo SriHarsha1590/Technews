@@ -1,4 +1,5 @@
 import helmet from 'helmet';
+import { publisherHealthMetrics } from './publisherHealth';
 import express, { type ErrorRequestHandler, type NextFunction, type Request, type RequestHandler, type Response } from 'express';
 import cors from 'cors';
 import { z, ZodError } from 'zod';
@@ -8,14 +9,19 @@ import {
   FeedQuery,
   HistoryQuery,
   HistoryUpdate,
+  OnboardingUpdate,
   PageQuery,
   PushSubscriptionBody,
   RETENTION_DAYS,
   StackUpdate,
+  TERMS_VERSION,
+  TermsAcceptance,
   StoryIdParam as StoryId,
+  type AdminStatus,
   type ApiErrorBody,
   type FeedResponse,
   type HistoryPage,
+  type PublisherHealth,
   type RefreshStatus,
   type StoryPage,
 } from '@technews/shared';
@@ -44,8 +50,9 @@ export interface Deps {
   userRequestsPerMinute?: number;
   /** Number of reverse proxies in front of the API (Nginx, Cloudflare, a load balancer). 0 when reachable directly. */
   trustProxy?: number;
-  /** Who may start a Refresh. Empty: any signed-in reader. */
+  /** Who may start a Refresh. An empty list permits nobody. */
   refreshAdminUids?: string[];
+  publisherHealth?: () => Promise<PublisherHealth[]>;
   /** Counts a hit for `key` in the current minute across all API instances (e.g. Redis). Absent or failing: per-process counting. */
   sharedCounter?: (key: string) => Promise<number>;
 }
@@ -98,7 +105,7 @@ function page(items: StoryPage['data'], offset: number): StoryPage {
   };
 }
 
-export function createApp({ feeds, stories, users, verify, assist, refresher, webOrigins, vapidPublicKey, aiRequestsPerMinute = 20, requestsPerMinute = 120, userRequestsPerMinute = 120, trustProxy = 0, refreshAdminUids = [], sharedCounter }: Deps) {
+export function createApp({ feeds, stories, users, verify, assist, refresher, webOrigins, vapidPublicKey, aiRequestsPerMinute = 20, requestsPerMinute = 120, userRequestsPerMinute = 120, trustProxy = 0, refreshAdminUids = [], publisherHealth = async () => [], sharedCounter }: Deps) {
   const app = express();
   const telemetry = apiTelemetry();
   app.disable('x-powered-by');
@@ -122,7 +129,10 @@ export function createApp({ feeds, stories, users, verify, assist, refresher, we
   const v1 = express.Router();
   const aiLimit = perMinuteLimit(aiRequestsPerMinute, 'ai', (req) => req.ip ?? 'unknown', sharedCounter, telemetry.rateLimit);
 
-  v1.get('/metrics', (_req, res) => res.type('text/plain; version=0.0.4').send(telemetry.metrics()));
+  v1.get('/metrics', async (_req, res) => {
+    const publisherMetrics = await publisherHealth().then(publisherHealthMetrics).catch(() => '');
+    res.type('text/plain; version=0.0.4').send(telemetry.metrics().trimEnd() + '\n' + publisherMetrics);
+  });
 
   // ---------- Public ----------
 
@@ -135,9 +145,13 @@ export function createApp({ feeds, stories, users, verify, assist, refresher, we
   v1.get('/feed', async (req, res) => {
     const query = FeedQuery.parse(req.query);
     const result = await getFeedPage(query, feeds, stories);
-    telemetry.feedPublishedAt(result.cards[0]?.publishedAt);
-    const body: FeedResponse = { data: result.cards, meta: { nextCursor: result.nextCursor, servedFrom: result.servedFrom } };
+    if (!query.cursor && !query.q && !query.publisher && query.category === 'all') telemetry.feedPublishedAt(result.latestStoryAt ?? undefined);
+    const body: FeedResponse = { data: result.cards, meta: { nextCursor: result.nextCursor, servedFrom: result.servedFrom, latestStoryAt: result.latestStoryAt } };
     res.set('Cache-Control', result.cacheControl).json(body);
+  });
+
+  v1.get('/publishers', async (_req, res) => {
+    res.set('Cache-Control', CACHE.firstPage).json({ data: await stories.publishers() });
   });
 
   v1.get('/stories/:id', async (req, res) => {
@@ -171,12 +185,13 @@ export function createApp({ feeds, stories, users, verify, assist, refresher, we
   // feedVersion lets the web app show each batch of new cards as soon as the worker publishes it.
   const feedVersion = () => feeds.currentVersion('all').catch(() => null);
 
-  // Starting a run spends AI quota, so it needs a signed-in reader (and, if REFRESH_ADMIN_UIDS is set, one of those).
+  // Starting a run spends AI quota and requires an explicitly allowlisted administrator.
   v1.post('/refresh', async (req, res, next) => {
     const token = bearerToken(req.header('authorization'));
     if (!token) return sendError(res, 401, 'unauthorized', 'Sign in to refresh the feed');
     const { uid } = await verify(token);
-    if (refreshAdminUids.length && !refreshAdminUids.includes(uid)) return sendError(res, 403, 'forbidden', 'You are not allowed to refresh the feed');
+    if (!refreshAdminUids.includes(uid)) return sendError(res, 403, 'forbidden', 'You are not allowed to refresh the feed');
+    if ((await users.me(uid)).termsAcceptance?.version !== TERMS_VERSION) return sendError(res, 403, 'terms_required', 'Accept the current Terms of Use to continue');
     next();
   }, aiLimit, async (_req, res) => {
     const data: RefreshStatus = { ...(await refresher.start()), feedVersion: await feedVersion() };
@@ -213,17 +228,52 @@ export function createApp({ feeds, stories, users, verify, assist, refresher, we
   me.use(perMinuteLimit(userRequestsPerMinute, 'user', (_req, res) => res.locals.uid as string, sharedCounter, telemetry.rateLimit));
   const uidOf = (res: Response) => res.locals.uid as string;
 
+  me.get('/', async (_req, res) => {
+    res.json({ data: await users.me(uidOf(res)) });
+  });
+
+  me.put('/terms', async (req, res) => {
+    const { version } = TermsAcceptance.parse(req.body);
+    res.json({ data: await users.acceptTerms(uidOf(res), version) });
+  });
+
+  // Allow device cleanup during sign-out even when an account has older terms.
+  const pushEndpoint = z.object({ endpoint: z.string().min(1).max(1000) });
+  me.delete('/push', async (req, res) => {
+    const { endpoint } = pushEndpoint.parse(req.body);
+    await users.removePush(uidOf(res), endpoint);
+    res.status(204).end();
+  });
+
   me.get('/capabilities', (_req, res) => {
     res.json({ data: { admin: refreshAdminUids.includes(uidOf(res)) } });
   });
-  me.get('/admin', async (_req, res) => {
+
+  me.get('/admin', (_req, res, next) => {
     if (!refreshAdminUids.includes(uidOf(res))) return sendError(res, 403, 'forbidden', 'Administrator access required');
-    const [mongo, redis, pipeline, version] = await Promise.all([stories.ping(), feeds.ping(), refresher.status(), feedVersion()]);
-    res.json({ data: { mongo, redis, pipeline, feedVersion: version } });
+    next();
   });
 
-  me.get('/', async (_req, res) => {
-    res.json({ data: await users.me(uidOf(res)) });
+  me.use(async (_req, res, next) => {
+    const account = await users.me(uidOf(res));
+    if (account.termsAcceptance?.version !== TERMS_VERSION) return sendError(res, 403, 'terms_required', 'Accept the current Terms of Use to continue');
+    res.locals.account = account;
+    next();
+  });
+
+  me.get('/admin', async (_req, res) => {
+    const publisherStatus = publisherHealth().catch((error) => {
+      console.warn(JSON.stringify({ time: new Date().toISOString(), event: 'publisher_health_unavailable', errorName: error instanceof Error ? error.name : 'UnknownError' }));
+      return null;
+    });
+    const [mongo, redis, pipeline, version, publishers] = await Promise.all([stories.ping(), feeds.ping(), refresher.status(), feedVersion(), publisherStatus]);
+    const data: AdminStatus = { mongo, redis, pipeline, feedVersion: version, publishers };
+    res.json({ data });
+  });
+
+  me.put('/onboarding', async (req, res) => {
+    const { stack } = OnboardingUpdate.parse(req.body ?? {});
+    res.json({ data: await users.completeOnboarding(uidOf(res), stack) });
   });
 
   me.put('/stack', async (req, res) => {
@@ -240,9 +290,14 @@ export function createApp({ feeds, stories, users, verify, assist, refresher, we
 
   me.get('/feed', async (req, res) => {
     const offset = Number(PageQuery.parse(req.query).cursor ?? 0);
-    const { stack } = await users.me(uidOf(res));
-    const cards = await stories.byTags(stack, new Date(Date.now() - FOR_YOU_DAYS * DAY), offset, PAGE_SIZE + 1);
-    res.json(page(cards, offset));
+    const { stack } = res.locals.account as Awaited<ReturnType<UserStore['me']>>;
+    const since = new Date(Date.now() - FOR_YOU_DAYS * DAY);
+    const [cards, latestStoryAt] = await Promise.all([
+      stories.byTags(stack, since, offset, PAGE_SIZE + 1),
+      offset ? undefined : stories.latestStoryAt({ tags: stack }, since),
+    ]);
+    const result = page(cards, offset);
+    res.json({ ...result, meta: { ...result.meta, latestStoryAt } });
   });
 
   me.get('/bookmarks/ids', async (_req, res) => {
@@ -268,7 +323,7 @@ export function createApp({ feeds, stories, users, verify, assist, refresher, we
     res.status(204).end();
   });
 
-  // History: what the reader opened or watched. The feed hides these until the reader removes them here.
+  // History: what the reader opened or watched. The feed marks these as read.
   me.get('/stats', async (_req, res) => {
     res.json({ data: await users.stats(uidOf(res)) });
   });
@@ -313,10 +368,9 @@ export function createApp({ feeds, stories, users, verify, assist, refresher, we
     res.status(204).end();
   });
 
-  me.delete('/push', async (req, res) => {
-    const { endpoint } = z.object({ endpoint: z.string().max(1000) }).parse(req.body);
-    await users.removePush(uidOf(res), endpoint);
-    res.status(204).end();
+  me.post('/push/status', async (req, res) => {
+    const { endpoint } = pushEndpoint.parse(req.body);
+    res.json({ data: { enabled: await users.hasPush(uidOf(res), endpoint) } });
   });
 
   v1.use('/me', me);

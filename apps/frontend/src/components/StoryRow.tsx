@@ -1,10 +1,10 @@
 import { useState, type ReactNode } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import type { StoryCard } from '@technews/shared';
 import { CATEGORY_LABEL, timeAgo } from '../format';
-import { Link } from '../router';
+import { Link, storyHref, useLocation } from '../router';
 import { Icon } from './Icon';
 import { WatchSheet } from './WatchSheet';
-import { externalUrl } from '../externalUrl';
 
 /** Page title with a way back to the stories. */
 export function PageHeader({ title, children }: { title: string; children?: ReactNode }) {
@@ -31,6 +31,8 @@ interface Props {
 export function StoryRow({ story, meta, onRead, remove }: Props) {
   const [watching, setWatching] = useState(false);
   const [imageOk, setImageOk] = useState(true);
+  const qc = useQueryClient();
+  const { href } = useLocation();
 
   return (
     <li className="row">
@@ -44,13 +46,11 @@ export function StoryRow({ story, meta, onRead, remove }: Props) {
       <div className="row-body">
         <p className="row-meta">
           <span className="source">{story.primarySource.name}</span>
-          <span>{timeAgo(story.publishedAt)}</span>
+          <time dateTime={story.publishedAt}>{timeAgo(story.publishedAt)}</time>
           {meta}
         </p>
         <h3 className="row-title">
-          {externalUrl(story.primaryUrl) ? (
-            <a href={externalUrl(story.primaryUrl)!} target="_blank" rel="noopener noreferrer" onClick={() => onRead?.(false)}>{story.title}</a>
-          ) : story.title}
+          <Link href={storyHref(story.id, href)} onClick={() => qc.setQueryData(['story-preview', story.id], story)}>{story.title}</Link>
         </h3>
         <div className="row-actions">
           <button

@@ -3,7 +3,7 @@ import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
-import { DEFAULT_DIGEST, type DigestSettings, type HistoryEntry, type StoryCard } from '@technews/shared';
+import { DEFAULT_DIGEST, TERMS_VERSION, type DigestSettings, type HistoryEntry, type Me, type StoryCard } from '@technews/shared';
 import { createApp } from './app';
 import { AuthError } from './auth';
 import type { StoryStore } from './stores';
@@ -20,13 +20,26 @@ const all = [card(1, ['react']), card(2, ['node.js']), card(3, ['react', 'vite']
 // ---- fakes ----
 let stacks: Map<string, string[]>;
 let digests: Map<string, DigestSettings>;
+let terms: Map<string, NonNullable<Me['termsAcceptance']>>;
+let onboarded: Set<string>;
 let saved: Map<string, StoryCard[]>; // uid -> saved cards, newest first
 let available: StoryCard[];
 let pushes: Map<string, string>; // endpoint -> uid
 let read: Map<string, HistoryEntry[]>; // uid -> entries, newest read first
 
 const users: UserStore = {
-  async me(uid) { return { uid, stack: stacks.get(uid) ?? [], digest: digests.get(uid) ?? { ...DEFAULT_DIGEST } }; },
+  async me(uid) {
+    return { uid, stack: stacks.get(uid) ?? [], digest: digests.get(uid) ?? { ...DEFAULT_DIGEST }, termsAcceptance: terms.get(uid) ?? null, onboardingCompleted: onboarded.has(uid) };
+  },
+  async acceptTerms(uid, version) {
+    if (terms.get(uid)?.version !== version) terms.set(uid, { version, acceptedAt: new Date().toISOString() });
+    return users.me(uid);
+  },
+  async completeOnboarding(uid, stack) {
+    if (stack !== undefined) stacks.set(uid, stack);
+    onboarded.add(uid);
+    return users.me(uid);
+  },
   async setStack(uid, stack) { stacks.set(uid, stack); },
   async setDigest(uid, d) { digests.set(uid, d); },
   async bookmarkIds(uid) { return (saved.get(uid) ?? []).map((s) => s.id); },
@@ -54,13 +67,17 @@ const users: UserStore = {
     return { read: list.length, watched: list.filter((e) => e.watchedAt).length, saved: (saved.get(uid) ?? []).length };
   },
   async savePush(uid, sub) { pushes.set(sub.endpoint, uid); },
+  async hasPush(uid, endpoint) { return pushes.get(endpoint) === uid; },
   async removePush(uid, endpoint) { if (pushes.get(endpoint) === uid) pushes.delete(endpoint); },
 };
 const stories: StoryStore = {
+  async searchFeed() { return []; },
+  async publishers() { return []; },
   async cardsByIds(ids) { return ids.flatMap((i) => available.filter((s) => s.id === i)); },
   async topByScore() { return []; },
   async detail() { return null; },
   async byTags(tags, _since, offset, count) { return all.filter((s) => s.tags.some((t) => tags.includes(t))).slice(offset, offset + count); },
+  async latestStoryAt() { return null; },
   async popularTags() { return [{ tag: 'react', count: 2 }, { tag: 'vite', count: 1 }]; },
   async ping() { return true; },
 };
@@ -81,6 +98,8 @@ after(() => server.close());
 beforeEach(() => {
   stacks = new Map();
   digests = new Map();
+  terms = new Map(['u1', 'u2'].map((uid) => [uid, { version: TERMS_VERSION, acceptedAt: '2026-12-10T00:00:00.000Z' }]));
+  onboarded = new Set();
   saved = new Map();
   available = [...all];
   pushes = new Map();
@@ -107,10 +126,33 @@ test('every /me route needs a valid token', async () => {
   assert.equal(bad.body.error.code, 'unauthorized');
   const ok = await call('GET', '/me', { token: 'good-u1' });
   assert.equal(ok.status, 200);
-  assert.deepEqual(ok.body.data, { uid: 'u1', stack: [], digest: DEFAULT_DIGEST });
+  assert.deepEqual(ok.body.data, { uid: 'u1', stack: [], digest: DEFAULT_DIGEST, termsAcceptance: terms.get('u1'), onboardingCompleted: false });
   assert.equal(ok.headers.get('cache-control'), 'private, no-store'); // never cached by Cloudflare
 });
 
+test('a new Terms version blocks account features until the reader accepts it', async () => {
+  terms.set('u1', { version: 'previous', acceptedAt: '2025-01-01T00:00:00.000Z' });
+  stacks.set('u1', ['react']);
+  const account = { token: 'good-u1' };
+  assert.equal((await call('GET', '/me', account)).body.data.termsAcceptance.version, 'previous');
+  const blocked = await call('GET', '/me/bookmarks', account);
+  assert.equal(blocked.status, 403);
+  assert.equal(blocked.body.error.code, 'terms_required');
+  assert.equal((await call('PUT', '/me/terms', { ...account, body: { version: 'previous' } })).status, 400);
+  const accepted = await call('PUT', '/me/terms', { ...account, body: { version: TERMS_VERSION } });
+  assert.equal(accepted.body.data.termsAcceptance.version, TERMS_VERSION);
+  assert.deepEqual(accepted.body.data.stack, ['react']);
+  assert.equal((await call('GET', '/me/bookmarks', account)).status, 200);
+});
+
+test('onboarding saves selected topics in the same account update and skipping preserves existing topics', async () => {
+  const account = { token: 'good-u1' };
+  const picked = await call('PUT', '/me/onboarding', { ...account, body: { stack: [' React ', 'react'] } });
+  assert.deepEqual(picked.body.data.stack, ['react']);
+  assert.equal(picked.body.data.onboardingCompleted, true);
+  const skipped = await call('PUT', '/me/onboarding', { ...account, body: {} });
+  assert.deepEqual(skipped.body.data.stack, ['react']);
+});
 test('stack is cleaned: trimmed, lowercased, de-duplicated, max 20', async () => {
   const r = await call('PUT', '/me/stack', { token: 'good-u1', body: { stack: [' React ', 'react', 'Node.js'] } });
   assert.deepEqual(r.body.data.stack, ['react', 'node.js']);
@@ -193,6 +235,8 @@ test('push: https subscriptions are stored, others rejected; public key is serve
   const sub = { endpoint: 'https://fcm.googleapis.com/fcm/send/abc', keys: { p256dh: 'p', auth: 'a' } };
   assert.equal((await call('POST', '/me/push', { token: 'good-u1', body: sub })).status, 204);
   assert.equal(pushes.get(sub.endpoint), 'u1');
+  assert.equal((await call('POST', '/me/push/status', { token: 'good-u1', body: { endpoint: sub.endpoint } })).body.data.enabled, true);
+  assert.equal((await call('POST', '/me/push/status', { token: 'good-u2', body: { endpoint: sub.endpoint } })).body.data.enabled, false);
   assert.equal((await call('POST', '/me/push', { token: 'good-u1', body: { ...sub, endpoint: 'http://push.example.com/x' } })).status, 400);
   assert.equal((await call('POST', '/me/push', { token: 'good-u1', body: { ...sub, endpoint: 'https://push.example.com/x' } })).status, 400);
   assert.equal((await call('DELETE', '/me/push', { token: 'good-u1', body: { endpoint: sub.endpoint } })).status, 204);

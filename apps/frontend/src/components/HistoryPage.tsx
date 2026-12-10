@@ -22,7 +22,7 @@ export function dayLabel(iso: string, now = new Date()): string {
 export function HistoryPage({ user, filter }: { user: AuthUser; filter: HistoryFilter }) {
   const { token } = useAuth();
   const qc = useQueryClient();
-  const { markRead } = useReadTracking();
+  const { markRead } = useReadTracking(true);
   const [removed, setRemoved] = useState<Set<string>>(new Set());
   const [confirming, setConfirming] = useState(false);
   const [note, setNote] = useState('');
@@ -34,7 +34,7 @@ export function HistoryPage({ user, filter }: { user: AuthUser; filter: HistoryF
     getNextPageParam: (last) => last.meta.nextCursor ?? undefined,
   });
 
-  // A story removed from History shows up in the feed again.
+  // Removing a history entry also clears its read marker.
   const changed = () => {
     void qc.invalidateQueries({ queryKey: ['history'] });
     void qc.invalidateQueries({ queryKey: ['read-ids'] });
@@ -134,7 +134,7 @@ export function HistoryPage({ user, filter }: { user: AuthUser; filter: HistoryF
                     {filter === 'all' && e.watchedAt && <span className="badge">Watched</span>}
                   </>
                 }
-                onRead={markRead && ((watched) => markRead(e.story, watched))}
+                onRead={markRead && ((watched) => markRead(e.story.id, watched))}
                 remove={{ label: 'Remove', onClick: () => remove.mutate(e.story.id) }}
               />
             ))}
