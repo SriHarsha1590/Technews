@@ -231,12 +231,41 @@ test('email sign-in: a wrong password explains itself, then the right one signs 
   await p.getByRole('button', { name: 'Show password' }).click();
   await expect(p.getByLabel('Password', { exact: true })).toHaveAttribute('type', 'text');
   await p.getByRole('button', { name: 'Sign in', exact: true }).click();
-  await expect(p.getByRole('alert')).toContainText("That email and password don't match");
+  await expect(p.getByRole('alert')).toHaveText('Incorrect email or password. Check your details and try again.');
 
   await p.getByLabel('Password', { exact: true }).fill('correct horse');
   await p.getByRole('button', { name: 'Sign in', exact: true }).click();
   await expect(p).toHaveURL(/\/$/);
   await expect(p.getByRole('button', { name: 'Your account' })).toBeVisible();
+});
+
+test('failed sign-in offers signup and reset with the email already filled in', async ({ page: p }) => {
+  await setup(p, { signedIn: false });
+  await p.goto('/signin?next=%2Fsaved');
+  const email = p.getByLabel('Email');
+  const password = p.getByLabel('Password', { exact: true });
+  const signInButton = p.getByRole('button', { name: 'Sign in', exact: true });
+  await email.fill('not-an-email');
+  await password.fill('wrong');
+  await signInButton.click();
+  await expect(p.getByRole('alert')).toHaveText('Enter a valid email address.');
+
+  await email.fill('ada@example.com');
+  await signInButton.click();
+  const recovery = p.getByRole('group', { name: 'Sign-in help' });
+  await recovery.getByRole('link', { name: 'Reset password' }).click();
+  await expect(email).toHaveValue('ada@example.com');
+  await expect(p.getByRole('heading', { name: 'Reset your password' })).toBeVisible();
+  await p.getByRole('link', { name: 'Back to sign in' }).click();
+  await expect(password).toHaveValue('');
+  await password.fill('wrong');
+  await signInButton.click();
+  await recovery.getByRole('link', { name: 'Create an account' }).click();
+  await expect(email).toHaveValue('ada@example.com');
+  await expect(password).toHaveValue('');
+  await expect(p.getByRole('heading', { name: 'Create your account' })).toBeVisible();
+  expect(new URL(p.url()).searchParams.get('next')).toBe('/saved');
+  expect(p.url()).not.toContain('ada');
 });
 
 test('existing readers can request a password reset and return to sign in', async ({ page: p }) => {
@@ -248,7 +277,7 @@ test('existing readers can request a password reset and return to sign in', asyn
   await expect(p.getByRole('heading', { name: 'Reset your password' })).toBeVisible();
   await expect(p.getByLabel('Email')).toHaveValue('ada@example.com');
   await p.getByRole('button', { name: 'Send reset link' }).click();
-  await expect(p.getByRole('status')).toContainText('a link to reset the password is on its way');
+  await expect(p.getByRole('status')).toHaveText('If an account exists for this email, we’ll send a reset link.');
   await p.getByRole('link', { name: 'Back to sign in' }).click();
   await expect(p.getByRole('heading', { name: 'Sign in' })).toBeVisible();
   await expect(p.getByLabel('Email')).toHaveValue('ada@example.com');

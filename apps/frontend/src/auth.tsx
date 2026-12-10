@@ -66,12 +66,13 @@ export const PASSWORD_REQUIREMENTS = 'Use at least 8 characters, including an up
 const PASSWORD_SYMBOLS = '^$*.[]{}()?"!@#%&/\\,><\':;|_~`-'; // Characters recognized by Firebase password policies.
 
 // Firebase errors carry a code like "auth/wrong-password".
-const NO_MATCH = "That email and password don't match. Try again, or reset your password.";
+export const INVALID_CREDENTIALS_MESSAGE = 'Incorrect email or password. Check your details and try again.';
+export const INVALID_EMAIL_MESSAGE = 'Enter a valid email address.';
 const MESSAGES: Record<string, string> = {
-  'auth/invalid-credential': NO_MATCH,
-  'auth/wrong-password': NO_MATCH,
-  'auth/user-not-found': NO_MATCH,
-  'auth/invalid-email': 'Enter a valid email address.',
+  'auth/invalid-credential': INVALID_CREDENTIALS_MESSAGE,
+  'auth/wrong-password': INVALID_CREDENTIALS_MESSAGE,
+  'auth/user-not-found': INVALID_CREDENTIALS_MESSAGE,
+  'auth/invalid-email': INVALID_EMAIL_MESSAGE,
   'auth/missing-email': 'Enter your email address.',
   'auth/email-already-in-use': 'An account with this email already exists. Sign in instead.',
   'auth/weak-password': PASSWORD_REQUIREMENTS,
@@ -140,7 +141,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const signInWithEmail = useCallback(async (email: string, password: string) => {
     if (testAuth) {
-      if (password === 'wrong') throw new SignInError(NO_MATCH); // lets tests check the error message
+      if (password === 'wrong') throw new SignInError(INVALID_CREDENTIALS_MESSAGE);
       return setUser(testUser(email.split('@')[0], email, 'password'));
     }
     if (!fb) return;

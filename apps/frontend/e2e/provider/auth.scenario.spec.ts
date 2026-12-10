@@ -68,7 +68,15 @@ test('live email signup, sign-in and delivered password reset on staging', async
 
   let currentPassword = initialPassword;
   let registered = false;
+  const expectInvalidCredentials = async () => {
+    await page.goto('/signin');
+    await page.getByLabel('Email').fill(email);
+    await page.getByLabel('Password', { exact: true }).fill('Incorrect!Password');
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await expect(page.getByRole('alert')).toHaveText('Incorrect email or password. Check your details and try again.');
+  };
   try {
+    await expectInvalidCredentials();
     const weakPassword = 'lowercaseonly';
     const weak = await authRequest('signUp', { email, password: weakPassword, returnSecureToken: true });
     if (weak.ok) {
@@ -94,6 +102,8 @@ test('live email signup, sign-in and delivered password reset on staging', async
     expect(registered, 'Firebase should enable Email/Password signup for this staging project').toBe(true);
     await expect(page.getByRole('heading', { name: 'Review the Terms of Use' })).toBeVisible();
     await page.getByRole('button', { name: 'Sign out and read as a guest' }).click();
+    await page.waitForURL((url) => url.pathname === '/');
+    await expectInvalidCredentials();
     expect((await signIn(initialPassword)).ok).toBe(true);
     const verified = await authRequest('update', { oobCode: await deliveredCode('verifyEmail') });
     expect(verified.ok, 'The delivered verification code should be valid').toBe(true);
@@ -102,7 +112,7 @@ test('live email signup, sign-in and delivered password reset on staging', async
     await page.goto('/signin?mode=reset');
     await page.getByLabel('Email').fill(email);
     await page.getByRole('button', { name: 'Send reset link' }).click();
-    await expect(page.getByRole('status')).toContainText('a link to reset the password is on its way');
+    await expect(page.getByRole('status')).toHaveText('If an account exists for this email, we’ll send a reset link.');
 
     const reset = await authRequest('resetPassword', { oobCode: await deliveredCode('resetPassword'), newPassword: replacement });
     expect(reset.ok, 'The action code from the delivered reset link should be valid').toBe(true);

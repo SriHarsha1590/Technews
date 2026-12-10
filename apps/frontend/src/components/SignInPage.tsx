@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { PASSWORD_REQUIREMENTS, SignInError, useAuth } from '../auth';
+import { INVALID_CREDENTIALS_MESSAGE, INVALID_EMAIL_MESSAGE, PASSWORD_REQUIREMENTS, SignInError, useAuth } from '../auth';
 import { Link, navigate, rememberGuest, signInHref, type AuthMode } from '../router';
 import { Icon } from './Icon';
 import { LegalLinks } from './AccessPages';
@@ -26,6 +26,8 @@ export function SignInPage({ next, mode }: { next: string; mode: AuthMode }) {
   const [notice, setNotice] = useState('');
   const heading = useRef<HTMLHeadingElement>(null);
   const invalidPassword = mode === 'signup' && error === PASSWORD_REQUIREMENTS;
+  const invalidEmail = error === INVALID_EMAIL_MESSAGE;
+  const showSignInHelp = mode === 'signin' && error === INVALID_CREDENTIALS_MESSAGE;
 
   // Signed in (here, or already in another tab): carry on to where the reader was going.
   useEffect(() => {
@@ -60,7 +62,7 @@ export function SignInPage({ next, mode }: { next: string; mode: AuthMode }) {
     else {
       void run(async () => {
         await auth.resetPassword(email);
-        setNotice(`If there's an account for ${email.trim()}, a link to reset the password is on its way. Check your inbox.`);
+        setNotice('If an account exists for this email, we’ll send a reset link.');
       });
     }
   };
@@ -82,11 +84,11 @@ export function SignInPage({ next, mode }: { next: string; mode: AuthMode }) {
     <div className="page auth-page">
       <section className="auth-panel" aria-labelledby="auth-title">
         <h2 id="auth-title" ref={heading} tabIndex={-1} className="page-title">{TITLE[mode]}</h2>
-        <p className="auth-switch">
+        {!showSignInHelp && <p className="auth-switch">
           {mode === 'signin' && <>New to TechNews? <Link href={signInHref(next, 'signup')}>Create an account</Link></>}
           {mode === 'signup' && <>Already have an account? <Link href={signInHref(next)}>Sign in</Link></>}
           {mode === 'reset' && <>Enter the email you used to create your account.</>}
-        </p>
+        </p>}
 
         <form className="auth-form" onSubmit={submit}>
           {mode === 'signup' && (
@@ -97,13 +99,26 @@ export function SignInPage({ next, mode }: { next: string; mode: AuthMode }) {
           )}
           <label className="form-field">
             <span>Email</span>
-            <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" required />
+            <input type="email" value={email} autoComplete="email" required
+              aria-invalid={invalidEmail || undefined}
+              aria-describedby={invalidEmail ? 'auth-error' : undefined}
+              onChange={(e) => {
+                setEmail(e.target.value);
+                if (invalidEmail) setError('');
+              }}
+              onInvalid={(e) => {
+                if (!e.currentTarget.validity.typeMismatch) return;
+                e.preventDefault();
+                setError(INVALID_EMAIL_MESSAGE);
+                e.currentTarget.focus();
+              }}
+            />
           </label>
           {mode !== 'reset' && (
             <div className="form-field">
               <span className="form-label-row">
                 <label htmlFor="password">Password</label>
-                {mode === 'signin' && (
+                {mode === 'signin' && !showSignInHelp && (
                   <Link href={signInHref(next, 'reset')}>Forgot password?</Link>
                 )}
               </span>
@@ -134,7 +149,11 @@ export function SignInPage({ next, mode }: { next: string; mode: AuthMode }) {
               {mode === 'signup' && <span id="password-rule" className="hint">{PASSWORD_REQUIREMENTS}</span>}
             </div>
           )}
-          {error && <p className="form-error" role="alert">{error}</p>}
+          {error && <p id="auth-error" className="form-error" role="alert">{error}</p>}
+          {showSignInHelp && <div className="auth-switch" role="group" aria-label="Sign-in help">
+            <Link href={signInHref(next, 'signup')}>Create an account</Link>{' · '}
+            <Link href={signInHref(next, 'reset')}>Reset password</Link>
+          </div>}
           <button type="submit" className="primary" disabled={busy || !auth.ready}>
             {busy ? working : idle}
           </button>
