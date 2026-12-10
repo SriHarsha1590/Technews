@@ -44,7 +44,7 @@ async function mockFeed(p: Page, handler: (url: URL) => FeedResponse | { status:
   });
 }
 
-test('search suggestions offer a publisher and a keyboard-accessible story', async ({ page: p }) => {
+test('search suggestions offer a keyword and a keyboard-accessible story', async ({ page: p }) => {
   const match = story(2, { title: 'Kubernetes release notes' });
   await mockFeed(p, (url) => page(url.searchParams.get('q') === 'k8s' ? [match] : [story(1)]));
   await p.route('**/api/v1/publishers', (route) => route.fulfill({ json: { data: ['K8s Weekly'] } }));
@@ -52,7 +52,7 @@ test('search suggestions offer a publisher and a keyboard-accessible story', asy
   await p.goto('/');
   await p.getByRole('searchbox', { name: 'Search stories' }).fill('k8s');
   const suggestions = p.getByRole('list', { name: 'Search suggestions' });
-  await expect(suggestions.getByRole('button', { name: 'Publisher: K8s Weekly' })).toBeVisible();
+  await expect(suggestions.getByRole('button', { name: 'Search for k8s across publishers' })).toBeVisible();
   await suggestions.getByRole('link', { name: match.title }).press('Enter');
   const headline = p.getByRole('heading', { name: match.title });
   await expect(headline).toBeFocused();
@@ -341,8 +341,8 @@ test('a guest can search, filter by publisher and return to the same results', a
   await p.goto('/?category=dev');
   await expect(p.getByRole('link', { name: /Story number 1/ })).toBeVisible();
   await p.getByRole('searchbox', { name: 'Search stories' }).fill('Rust');
-  await p.getByLabel('Publisher', { exact: true }).selectOption('Ars Technica');
   await p.getByRole('button', { name: 'Search', exact: true }).click();
+  await p.getByLabel('Publisher', { exact: true }).selectOption('Ars Technica');
   const destination = new URL(p.url());
   expect(destination.searchParams.get('q')).toBe('Rust');
   expect(destination.searchParams.get('publisher')).toBe('Ars Technica');
@@ -352,6 +352,24 @@ test('a guest can search, filter by publisher and return to the same results', a
   await expect(p).toHaveURL(destination.href);
   await expect(p.getByRole('searchbox', { name: 'Search stories' })).toHaveValue('Rust');
   await expect(p.getByRole('link', { name: 'A new Rust profiler' })).toBeVisible();
+});
+
+test('a new keyword search finds stories across publishers', async ({ page: p }) => {
+  const match = story(43, { title: 'NVIDIA announces new GPU tools' });
+  await p.route('**/api/v1/publishers', (route) => route.fulfill({ json: { data: ['Ars Technica', 'NVIDIA Blog'] } }));
+  await mockFeed(p, (url) => page(url.searchParams.get('q') === 'nvdia' && !url.searchParams.has('publisher') ? [match] : []));
+  await p.goto('/?publisher=Ars+Technica');
+  await expect(p.getByLabel('Publisher', { exact: true })).toHaveValue('Ars Technica');
+  await p.getByRole('searchbox', { name: 'Search stories' }).fill('nvdia');
+  await p.getByRole('button', { name: 'Search', exact: true }).click();
+  expect(new URL(p.url()).searchParams.has('publisher')).toBe(false);
+  await expect(p.getByRole('link', { name: match.title })).toBeVisible();
+
+  await p.getByRole('searchbox', { name: 'Search stories' }).fill('nvidia');
+  await p.getByRole('button', { name: 'Search for nvidia across publishers' }).click();
+  const suggestion = new URL(p.url());
+  expect(suggestion.searchParams.get('q')).toBe('nvidia');
+  expect(suggestion.searchParams.has('publisher')).toBe(false);
 });
 
 test('reader refresh loads published stories without starting the pipeline', async ({ page: p }) => {

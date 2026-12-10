@@ -165,6 +165,29 @@ test('search finds full technology names when readers type a common abbreviation
   assert.ok(results.cards.some(({ id }) => id === card(50_008).id));
 });
 
+test('misspelled keywords find coverage across publishers and pages', async () => {
+  await ensureStoryTextIndex(client, dbName);
+  const now = new Date();
+  const primarySource = { name: 'NVIDIA Blog', url: 'https://blogs.nvidia.com/', trustTier: 'official' as const };
+  await storyDocs.insertMany([
+    storyDoc(50_009, { title: 'NVIDIA announces a graphics update', createdAt: now, publishedAt: now, primarySource }),
+    storyDoc(50_010, { title: 'What NVIDIA GPU owners should know', createdAt: now, publishedAt: now }),
+    storyDoc(50_011, { title: 'Kubernetes adds a new scheduler', createdAt: now, publishedAt: now }),
+  ]);
+  const stories = mongoStoryStore(client, dbName);
+  const feeds = { currentVersion: async () => null, ids: async () => null, ping: async () => false };
+  const query = { category: 'all' as const, q: 'nvdia', limit: 1 };
+  const first = await getFeedPage(query, feeds, stories);
+  assert.ok(first.nextCursor);
+  const second = await getFeedPage({ ...query, cursor: first.nextCursor }, feeds, stories);
+  assert.deepEqual([...first.cards, ...second.cards].map(({ id }) => id), [card(50_009).id, card(50_010).id]);
+  assert.equal(second.nextCursor, null);
+  const other = await getFeedPage({ ...query, q: 'kuberentes' }, feeds, stories);
+  assert.ok(other.cards.some(({ id }) => id === card(50_011).id));
+  const unrelated = await getFeedPage({ ...query, q: 'xyzxyz' }, feeds, stories);
+  assert.equal(unrelated.cards.length, 0);
+});
+
 test('Terms acceptance and onboarding preserve an existing reader’s settings', async () => {
   const uid = 'legacy-reader';
   const digest = { enabled: true, hour: 8, timeZone: 'Asia/Kolkata' };

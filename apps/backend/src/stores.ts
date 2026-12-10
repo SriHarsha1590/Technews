@@ -52,6 +52,18 @@ function searchTerms(query: string) {
   return [query, ...new Set(aliases)].join(' ');
 }
 
+/** A single changed, missing, extra, or transposed character. */
+function matchesNearbyWord(term: string, word: string): boolean {
+  if (Math.abs(term.length - word.length) > 1) return false;
+  const [shorter, longer] = term.length <= word.length ? [term, word] : [word, term];
+  let index = 0;
+  while (index < shorter.length && shorter[index] === longer[index]) index++;
+  if (shorter.length < longer.length) return shorter.slice(index) === longer.slice(index + 1);
+  if (shorter.slice(index + 1) === longer.slice(index + 1)) return true;
+  return shorter[index] === longer[index + 1] && shorter[index + 1] === longer[index] &&
+    shorter.slice(index + 2) === longer.slice(index + 2);
+}
+
 export function toCard(s: CardDoc): StoryCard {
   return {
     id: s._id,
@@ -95,19 +107,34 @@ export function mongoStoryStore(client: MongoClient, dbName: string): StoryStore
       return cardsByIds(ids);
     },
     async searchFeed({ category, q, publisher }, through, offset, count) {
-      const filter: Filter<Story> = {
+      const scope: Filter<Story> = {
         ...retainedStories(through),
         ...(category === 'all' ? {} : { category }),
-        ...(q ? { $text: { $search: searchTerms(q) } } : {}),
         ...(publisher ? { $and: [{ $or: [{ 'primarySource.name': publisher }, { 'sources.name': publisher }] }] } : {}),
       };
+      const filter: Filter<Story> = q ? { ...scope, $text: { $search: searchTerms(q) } } : scope;
       const docs = await col.find(filter)
         .sort(q ? { relevance: { $meta: 'textScore' }, publishedAt: -1, _id: 1 } : { publishedAt: -1, _id: 1 })
         .skip(offset)
         .limit(count)
         .project<CardDoc>(CARD_FIELDS)
         .toArray();
-      return docs.map(toCard);
+      const term = q?.normalize('NFKC').toLowerCase() ?? '';
+      if (docs.length || !/^[\p{L}\p{N}]{4,40}$/u.test(term) || offset >= FEED_MAX_ITEMS) return docs.map(toCard);
+      // An exhausted page of exact results must not turn into a typo search.
+      if (offset && await col.findOne(filter, { projection: { _id: 1 } })) return [];
+
+      const candidates = await col.find(scope)
+        .sort({ publishedAt: -1, _id: 1 })
+        .limit(FEED_MAX_ITEMS)
+        .project<Pick<Story, '_id' | 'title' | 'tags' | 'matchTitles'>>({ title: 1, tags: 1, matchTitles: 1 })
+        .toArray();
+      const ids = candidates.filter((story) => {
+        const text = [story.title, ...(story.tags ?? []), ...(story.matchTitles ?? [])].join(' ');
+        const words = text.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+        return words.some((word) => matchesNearbyWord(term, word));
+      }).slice(offset, offset + count).map(({ _id }) => _id);
+      return cardsByIds(ids);
     },
     async publishers() {
       const filter = retainedStories(new Date());
